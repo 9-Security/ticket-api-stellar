@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$ROOT"
+export PYTHONPATH="$ROOT"
+VENV_PY="$ROOT/.venv/bin/python3"
+
+ensure_venv() {
+  if [[ -x "$VENV_PY" ]]; then
+    return 0
+  fi
+  echo "[ticket-api] Creating virtualenv and installing dependencies (first run only)..." >&2
+  if ! python3 -m venv "$ROOT/.venv" 2>/dev/null; then
+    echo "[ticket-api] Failed: python3 -m venv. Install: sudo apt-get install -y python3-venv python3-pip" >&2
+    exit 1
+  fi
+  "$ROOT/.venv/bin/pip" install -q --upgrade pip
+  "$ROOT/.venv/bin/pip" install -q -r "$ROOT/requirements.txt"
+  echo "[ticket-api] Environment ready." >&2
+}
+
+ensure_venv
+if [[ ! -f "$ROOT/.env" ]] && [[ -z "${CORTEX_API_KEY:-}" ]]; then
+  echo "[ticket-api] Missing credentials: cp \"$ROOT/env.example\" \"$ROOT/.env\" then edit CORTEX_* values." >&2
+  exit 1
+fi
+
+HOST="${HOST:-0.0.0.0}"
+PORT="${PORT:-8000}"
+exec "$VENV_PY" -m uvicorn app.main:app --host "$HOST" --port "$PORT"

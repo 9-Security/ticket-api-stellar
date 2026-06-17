@@ -1,0 +1,23 @@
+{
+  "_comment": "XSOC · 威脅告警/XDR。Severity/Status 若報 Specify a valid value → 用 _jira_option_by_value（非 _jira_option_by_name）。",
+  "_jira_option_by_value": ["customfield_10057", "customfield_10061"],
+  "_jira_datetime_string_ms": ["customfield_10062", "customfield_10063"],
+  "_jira_multiline_from_list": [
+    "customfield_10122",
+    "customfield_10059",
+    "customfield_10064",
+    "customfield_10065",
+    "customfield_10066",
+    "customfield_10074"
+  ],
+  "event_name": "customfield_10122",
+  "severity": "customfield_10057",
+  "status": "customfield_10061",
+  "creation_time": "customfield_10062",
+  "modification_time": "customfield_10063",
+  "hosts": "customfield_10059",
+  "users": "customfield_10064",
+  "mitre_tactics_ids_and_names": "customfield_10065",
+  "mitre_techniques_ids_and_names": "customfield_10066",
+  "alert_actions": "customfield_10074"
+}

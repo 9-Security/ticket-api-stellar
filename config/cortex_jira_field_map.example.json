@@ -1,0 +1,30 @@
+{
+  "_comment": "Copy to config/cortex_jira_field_map.json. Keys starting with _ are hints for Jira API shape, not Cortex→Jira mappings.",
+  "_jira_option_by_name": [
+    "customfield_XXXXX"
+  ],
+  "_jira_option_by_value": [
+    "customfield_YYYYY"
+  ],
+  "_hint_options": "Single-select / radio: errors *Specify a valid 'id' or 'name'* → list field ids in `_jira_option_by_name` (payload `{\"name\":\"…\"}`). Errors *Specify a valid value* → use `_jira_option_by_value` (`{\"value\":\"…\"}`). Option text must match Jira; Cortex often sends lowercase english — the middleware capitalizes one-word ascii (`high`→`High`).",
+  "_hint_datetime": "When Jira says a date/time field must be a string but Cortex sends epoch ms as a number, list those field ids in _jira_datetime_string_ms.",
+  "_jira_plain_string_value": [
+    "customfield_XXXXX"
+  ],
+  "_hint_plain_string": "Short text fields; list the Jira field id in _jira_plain_string_value.",
+  "_jira_multiline_from_list": [
+    "customfield_AAAAA",
+    "customfield_BBBBB"
+  ],
+  "_hint_multiline_list": "Map Cortex list fields to Jira textarea/custom fields; values are sent as ADF (not plain strings). Hostnames use the segment before the first ':' in each hosts entry.",
+  "event_name": "customfield_XXXXX",
+  "_hint_event_name": "Primary Cortex alert name → Jira 告警名稱; use _jira_multiline_from_list if the field is textarea (ADF).",
+  "severity": "priority",
+  "status": "customfield_XXXXX",
+  "creation_time": "customfield_ZZZZZ",
+  "hosts": "customfield_AAAAA",
+  "users": "customfield_BBBBB",
+  "mitre_tactics_ids_and_names": "customfield_CCCCC",
+  "mitre_techniques_ids_and_names": "customfield_DDDDD",
+  "alert_actions": "customfield_EEEEE"
+}

@@ -1,0 +1,34 @@
+---
+description: ticket-api 變更程式時同步更新維運／開發文件與範例
+alwaysApply: true
+---
+
+# 文件與程式同步（ticket-api）
+
+在 **修改、新增或刪除** 本專案行為、設定或操作方式時，**同一輪變更**內須更新對應文件，避免 Cursor 或後續維護者依舊文件操作。
+
+## 對照表（改了哪裡 → 要動的文件）
+
+| 變更範圍 | 必須檢查／更新 |
+|----------|----------------|
+| 專案定位、一句話介紹、AI prompt 區塊 | **`README.md`** |
+| `app/config.py` 新增／改名環境變數、驗證邏輯 | `env.example`；若影響部署或排程，**`docs/MAINTENANCE.md`** |
+| `app/sync/*`（浮水印、meta、DB schema、runner 回傳） | **`docs/MAINTENANCE.md`**（狀態庫、同步、API 回傳）；**`docs/DEVELOPMENT.md`**（模組說明／對照表） |
+| `app/cortex/*`（多來源、client、filters） | **`docs/MAINTENANCE.md`**（§4.3／4.3.1）；**`docs/DEVELOPMENT.md`**；**`config/cortex_sources.example.json`**（若 JSON 欄位或慣例變了） |
+| `app/jira/*`、`build_issue`、field map | **`docs/DEVELOPMENT.md`**；**`config/cortex_jira_field_map.example.json`**（若對照格式變了） |
+| `app/routers/*`、`app/main.py`（路徑、認證、行為） | **`docs/MAINTENANCE.md`** §7 HTTP API；**`docs/DEVELOPMENT.md`** §7 |
+| `Tools/run`、`Tools/setup_env.sh`、根目錄薄轉發腳本 | **`Tools/README.md`**；**`docs/MAINTENANCE.md`**（指令與驗證流程） |
+| `deploy/systemd/*.service`、`*.timer`、watchdog 腳本 | **`docs/MAINTENANCE.md`** §6.3 |
+| 僅重構、註解、內部命名且**零**行為／設定／API 變更 | 可不更動上述文件 |
+
+## 寫作要求
+
+- 維運面向寫入 **`docs/MAINTENANCE.md`**；架構與擴充指引寫入 **`docs/DEVELOPMENT.md`**，避免重複貼上大段程式，以「行為、步驟、檔案路徑」為主。
+- 新增範例或設定鍵時，**`env.example`** 與相關 **`config/*.example.json`** 與程式**一致**。
+- 若本輪未改到某文件，**不要**為了「順便」大改該文件。
+
+## 提交前自檢（Agent 自行在心裡勾選）
+
+1. 是否有行為／API／env 變更卻未更新對照表中的任一文件？
+2. `Tools/run` 子指令或參數是否有變？若有 → **`Tools/README.md`** 與 **`docs/MAINTENANCE.md`** 相關段落。
+3. 交叉連結是否仍有效（`MAINTENANCE` ↔ `DEVELOPMENT` ↔ `Tools/README.md`）。

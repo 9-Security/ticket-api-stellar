@@ -1,0 +1,56 @@
+# Cortex XDR → Jira polling daemon (stable long-run, boot + crash recovery).
+#
+# Prefer path-correct units from the installer (works when project is not /opt/ticket-api):
+#   sudo ./Tools/run install-host --with-systemd --with-watchdog
+#   (see docs/MAINTENANCE.md §3.1)
+#
+# Manual install (example paths):
+#   sudo install -m 644 deploy/systemd/ticket-api-cortex-jira.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now ticket-api-cortex-jira.service
+#
+# Watchdog (recommended): ticket-api-cortex-jira-watchdog.timer — see MAINTENANCE.md §6.3
+#
+# Logs: /var/log/ticket_api.log (append) + journalctl -u ticket-api-cortex-jira.service -f
+#
+# Set User= and Group= to the account that owns /opt/ticket-api, .env, and data/sync_state.sqlite.
+# If omitted, systemd runs this unit as root (works on a single-admin VM; prefer a dedicated user).
+
+[Unit]
+Description=ticket-api Cortex to Jira sync (polling daemon)
+Documentation=file:/opt/ticket-api/docs/MAINTENANCE.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/ticket-api
+
+EnvironmentFile=-/opt/ticket-api/.env
+Environment=PYTHONPATH=/opt/ticket-api
+
+# Poll interval: --interval SEC and/or SYNC_AUTOMATION_INTERVAL_SECONDS in .env (min: SYNC_AUTOMATION_MIN_INTERVAL_SECONDS, default 5).
+ExecStart=/opt/ticket-api/Tools/run automation --interval 5
+
+# Crash / OOM / non-zero exit → restart. Clean stop: systemctl stop (no restart).
+Restart=on-failure
+RestartSec=10
+RestartPreventExitStatus=2
+StartLimitIntervalSec=300
+StartLimitBurst=15
+
+TimeoutStopSec=90
+KillSignal=SIGTERM
+KillMode=mixed
+
+Nice=5
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+# File mtime used by ticket-api-cortex-jira-watchdog.service (stale → restart).
+StandardOutput=append:/var/log/ticket_api.log
+StandardError=append:/var/log/ticket_api.log
+SyslogIdentifier=ticket-api-cortex-jira
+
+[Install]
+WantedBy=multi-user.target

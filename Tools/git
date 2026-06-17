@@ -1,0 +1,316 @@
+#!/usr/bin/env bash
+# Push ticket-api from test VM to GitHub (.env and SQLite stay local).
+set -euo pipefail
+TOOLS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(cd "$TOOLS/.." && pwd)"
+REMOTE_FILE="$ROOT/config/git_remote"
+STELLAR_REMOTE_FILE="$ROOT/config/git_remote_stellar"
+STELLAR_EXPORT_DIR="$ROOT/.build/stellar-export"
+DEFAULT_BRANCH="${GIT_DEFAULT_BRANCH:-main}"
+
+_usage() {
+  cat <<'EOF'
+Tools/git — 測試環境 push 程式到 GitHub（不含 .env、SQLite）
+
+用法: Tools/git <command> [參數...]
+
+  setup [--remote URL]   初始化 git、設定 origin（URL 可寫入 config/git_remote）
+  remote <URL>           設定或更新 origin
+  check                  確認機密與執行時檔案不會被 commit
+  status                 簡短 git status
+  push [-m "訊息"]       git add → commit → push（預設分支 main；含 Cortex + Stellar 整包）
+
+  setup-stellar [--remote URL]  Stellar 專用 repo 的 origin（config/git_remote_stellar）
+  export-stellar [目錄]       產生僅 Stellar 線的目錄樹（預設 .build/stellar-export）
+  check-stellar [目錄]        確認 export 目錄無機密、無 Cortex 程式
+  push-stellar [-m "訊息"]    export → 在獨立目錄 commit → push（不含 Cortex 線）
+
+第一次（測試 VM）:
+  整包（Cortex + Stellar）:
+  1. 在 GitHub 建立空 repo
+  2. ./Tools/git setup --remote https://github.com/<org>/ticket-api.git
+  3. git config user.email / user.name（此 VM 一次）
+  4. ./Tools/git push -m "..."
+
+  僅 Stellar → Jira（建議地端用這個）:
+  1. 在 GitHub 建立空 repo（例如 ticket-api-stellar）
+  2. ./Tools/git setup-stellar --remote https://github.com/<org>/ticket-api-stellar.git
+  3. ./Tools/git check-stellar
+  4. ./Tools/git push-stellar -m "Stellar → Jira AIxSOC"
+
+地端正式機 clone（Stellar 專用 repo）:
+  git clone https://github.com/<org>/ticket-api-stellar.git /opt/ticket-api
+  cp env.example .env
+EOF
+}
+
+_ensure_git() {
+  if ! command -v git >/dev/null 2>&1; then
+    echo "[Tools/git] git not installed. Run: sudo apt install -y git" >&2
+    exit 1
+  fi
+}
+
+_init_repo() {
+  if [[ ! -d "$ROOT/.git" ]]; then
+    git -C "$ROOT" init -b "$DEFAULT_BRANCH"
+    echo "[Tools/git] initialized repository (branch $DEFAULT_BRANCH)"
+  fi
+}
+
+_remote_url() {
+  if [[ -n "${1:-}" ]]; then
+    echo "$1"
+  elif [[ -f "$REMOTE_FILE" ]]; then
+    sed -e 's/#.*//' -e 's/^[[:space:]]*//' -e '/^$/d' "$REMOTE_FILE" | head -1
+  else
+    echo ""
+  fi
+}
+
+_cmd_setup() {
+  local url=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --remote) url="${2:-}"; shift 2 ;;
+      -h|--help) _usage; exit 0 ;;
+      *) echo "[Tools/git] unknown setup arg: $1" >&2; exit 1 ;;
+    esac
+  done
+  _ensure_git
+  _init_repo
+  url="$(_remote_url "$url")"
+  if [[ -z "$url" || "$url" == *REPLACE_ME* ]]; then
+    echo "[Tools/git] Set GitHub URL: ./Tools/git setup --remote https://github.com/<org>/ticket-api.git" >&2
+    exit 1
+  fi
+  mkdir -p "$ROOT/config"
+  printf '%s\n' "$url" > "$REMOTE_FILE"
+  chmod 600 "$REMOTE_FILE"
+  if git -C "$ROOT" remote get-url origin &>/dev/null; then
+    git -C "$ROOT" remote set-url origin "$url"
+  else
+    git -C "$ROOT" remote add origin "$url"
+  fi
+  echo "[Tools/git] origin → $url"
+  echo "[Tools/git] Next: git config user.email / user.name (once), then ./Tools/git push -m \"...\""
+}
+
+_cmd_remote() {
+  local url="${1:-}"
+  if [[ -z "$url" ]]; then
+    echo "[Tools/git] usage: Tools/git remote <https://github.com/.../ticket-api.git>" >&2
+    exit 1
+  fi
+  _ensure_git
+  _init_repo
+  printf '%s\n' "$url" > "$REMOTE_FILE"
+  chmod 600 "$REMOTE_FILE"
+  if git -C "$ROOT" remote get-url origin &>/dev/null; then
+    git -C "$ROOT" remote set-url origin "$url"
+  else
+    git -C "$ROOT" remote add origin "$url"
+  fi
+  echo "[Tools/git] origin → $url"
+}
+
+_cmd_check() {
+  _ensure_git
+  _init_repo
+  local ok=1
+  echo "=== ignored secrets (should list .env) ==="
+  git -C "$ROOT" check-ignore -v .env data/stellar_sync_state.sqlite config/git_remote 2>/dev/null || true
+  echo ""
+  echo "=== must NOT appear in 'git ls-files' ==="
+  for f in .env config/git_remote data/stellar_sync_state.sqlite; do
+    if git -C "$ROOT" ls-files --error-unmatch "$f" &>/dev/null; then
+      echo "  FAIL tracked: $f" >&2
+      ok=0
+    else
+      echo "  OK not tracked: $f"
+    fi
+  done
+  echo ""
+  if [[ "$ok" -eq 1 ]]; then
+    echo "[Tools/git] check OK"
+  else
+    echo "[Tools/git] check FAILED — run: git rm --cached <file>" >&2
+    exit 1
+  fi
+}
+
+_cmd_status() {
+  _ensure_git
+  _init_repo
+  git -C "$ROOT" status -sb
+}
+
+_cmd_push() {
+  local msg="ticket-api sync from test environment"
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      -m) msg="${2:-}"; shift 2 ;;
+      -h|--help) _usage; exit 0 ;;
+      *) echo "[Tools/git] unknown push arg: $1" >&2; exit 1 ;;
+    esac
+  done
+  _ensure_git
+  _init_repo
+  local url
+  url="$(_remote_url "")"
+  if [[ -z "$url" || "$url" == *REPLACE_ME* ]]; then
+    echo "[Tools/git] No remote. Run: ./Tools/git setup --remote <URL>" >&2
+    exit 1
+  fi
+  if ! git -C "$ROOT" remote get-url origin &>/dev/null; then
+    git -C "$ROOT" remote add origin "$url"
+  fi
+  _cmd_check
+  git -C "$ROOT" add -A
+  if git -C "$ROOT" diff --cached --name-only | grep -qxF '.env'; then
+    echo "[Tools/git] ABORT: .env staged — fix .gitignore" >&2
+    git -C "$ROOT" reset HEAD -- .env 2>/dev/null || true
+    exit 1
+  fi
+  if git -C "$ROOT" diff --cached --quiet; then
+    echo "[Tools/git] nothing to commit"
+    git -C "$ROOT" push -u origin "$DEFAULT_BRANCH" 2>/dev/null || true
+    exit 0
+  fi
+  git -C "$ROOT" commit -m "$msg"
+  git -C "$ROOT" push -u origin "$DEFAULT_BRANCH"
+  echo "[Tools/git] pushed to origin/$DEFAULT_BRANCH"
+}
+
+_stellar_remote_url() {
+  if [[ -n "${1:-}" ]]; then
+    echo "$1"
+  elif [[ -f "$STELLAR_REMOTE_FILE" ]]; then
+    sed -e 's/#.*//' -e 's/^[[:space:]]*//' -e '/^$/d' "$STELLAR_REMOTE_FILE" | head -1
+  else
+    echo ""
+  fi
+}
+
+_cmd_setup_stellar() {
+  local url=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --remote) url="${2:-}"; shift 2 ;;
+      -h|--help) _usage; exit 0 ;;
+      *) echo "[Tools/git] unknown setup-stellar arg: $1" >&2; exit 1 ;;
+    esac
+  done
+  url="$(_stellar_remote_url "$url")"
+  if [[ -z "$url" || "$url" == *REPLACE_ME* ]]; then
+    echo "[Tools/git] ./Tools/git setup-stellar --remote https://github.com/<org>/ticket-api-stellar.git" >&2
+    exit 1
+  fi
+  mkdir -p "$ROOT/config"
+  printf '%s\n' "$url" > "$STELLAR_REMOTE_FILE"
+  chmod 600 "$STELLAR_REMOTE_FILE"
+  echo "[Tools/git] stellar remote saved → $url"
+  echo "[Tools/git] Next: ./Tools/git push-stellar -m \"...\""
+}
+
+_cmd_export_stellar() {
+  local dest="${1:-$STELLAR_EXPORT_DIR}"
+  bash "$ROOT/deploy/export_stellar_tree.sh" "$dest"
+}
+
+_cmd_check_stellar() {
+  local dir="${1:-$STELLAR_EXPORT_DIR}"
+  if [[ ! -d "$dir" ]]; then
+    echo "[Tools/git] missing $dir — run: ./Tools/git export-stellar" >&2
+    exit 1
+  fi
+  local bad=0
+  echo "=== must NOT exist in stellar export ==="
+  for f in app/cortex app/sync/runner.py scripts/poll_cortex_to_jira.py deploy/systemd/ticket-api-cortex-jira.service .env; do
+    if [[ -e "$dir/$f" ]]; then
+      echo "  FAIL present: $f" >&2
+      bad=1
+    else
+      echo "  OK absent: $f"
+    fi
+  done
+  echo ""
+  echo "=== secret scan (export tree) ==="
+  if grep -rE 'ATATT3x|eyJhbGciOiJIUzI1Ni|FU7i7lwMW9Q' "$dir" 2>/dev/null | grep -v '.example' | head -3; then
+    echo "[Tools/git] FAIL: secret-like strings in export" >&2
+    bad=1
+  else
+    echo "  OK no known secret patterns"
+  fi
+  if [[ "$bad" -ne 0 ]]; then
+    exit 1
+  fi
+  echo "[Tools/git] check-stellar OK ($dir)"
+}
+
+_cmd_push_stellar() {
+  local msg="ticket-api-stellar: Stellar → Jira AIxSOC"
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      -m) msg="${2:-}"; shift 2 ;;
+      -h|--help) _usage; exit 0 ;;
+      *) echo "[Tools/git] unknown push-stellar arg: $1" >&2; exit 1 ;;
+    esac
+  done
+  _ensure_git
+  local url
+  url="$(_stellar_remote_url "")"
+  if [[ -z "$url" || "$url" == *REPLACE_ME* ]]; then
+    echo "[Tools/git] Run: ./Tools/git setup-stellar --remote <URL>" >&2
+    exit 1
+  fi
+  _cmd_export_stellar "$STELLAR_EXPORT_DIR"
+  _cmd_check_stellar "$STELLAR_EXPORT_DIR"
+  if [[ ! -d "$STELLAR_EXPORT_DIR/.git" ]]; then
+    git -C "$STELLAR_EXPORT_DIR" init -b "$DEFAULT_BRANCH"
+  fi
+  for key in user.email user.name; do
+    val="$(git -C "$ROOT" config "$key" 2>/dev/null || true)"
+    if [[ -n "$val" ]]; then
+      git -C "$STELLAR_EXPORT_DIR" config "$key" "$val"
+    fi
+  done
+  if ! git -C "$STELLAR_EXPORT_DIR" config user.email &>/dev/null; then
+    echo "[Tools/git] Set git identity in $ROOT: git config user.email / user.name" >&2
+    exit 1
+  fi
+  if git -C "$STELLAR_EXPORT_DIR" remote get-url origin &>/dev/null; then
+    git -C "$STELLAR_EXPORT_DIR" remote set-url origin "$url"
+  else
+    git -C "$STELLAR_EXPORT_DIR" remote add origin "$url"
+  fi
+  git -C "$STELLAR_EXPORT_DIR" add -A
+  if git -C "$STELLAR_EXPORT_DIR" diff --cached --name-only | grep -qxF '.env'; then
+    echo "[Tools/git] ABORT: .env in stellar export" >&2
+    exit 1
+  fi
+  if ! git -C "$STELLAR_EXPORT_DIR" diff --cached --quiet; then
+    git -C "$STELLAR_EXPORT_DIR" commit -m "$msg"
+  fi
+  git -C "$STELLAR_EXPORT_DIR" push -u origin "$DEFAULT_BRANCH"
+  echo "[Tools/git] push-stellar done → $url (branch $DEFAULT_BRANCH)"
+}
+
+cmd="${1:-}"; shift || true
+case "$cmd" in
+  ""|-h|--help|help) _usage ;;
+  setup) _cmd_setup "$@" ;;
+  remote) _cmd_remote "$@" ;;
+  check) _cmd_check ;;
+  status) _cmd_status ;;
+  push) _cmd_push "$@" ;;
+  setup-stellar) _cmd_setup_stellar "$@" ;;
+  export-stellar) _cmd_export_stellar "$@" ;;
+  check-stellar) _cmd_check_stellar "$@" ;;
+  push-stellar) _cmd_push_stellar "$@" ;;
+  *)
+    echo "Unknown command: ${cmd:-}" >&2
+    _usage >&2
+    exit 1
+    ;;
+esac

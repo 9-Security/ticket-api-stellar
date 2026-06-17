@@ -1,0 +1,4 @@
+# Stellar-only GitHub remote (gitignored). Example:
+#   cp config/git_remote_stellar.example config/git_remote_stellar
+#   ./Tools/git setup-stellar --remote https://github.com/<org>/ticket-api-stellar.git
+https://github.com/REPLACE_ME/ticket-api-stellar.git

@@ -1,0 +1,22 @@
+# Watchdog timer for ticket-api Cortex→Jira automation (detect down / hung via log mtime).
+#
+# Install (after main unit is installed):
+#   sudo install -m 755 scripts/systemd_watchdog_cortex_automation.sh /opt/ticket-api/scripts/
+#   sudo install -m 644 deploy/systemd/ticket-api-cortex-jira-watchdog.service /etc/systemd/system/
+#   sudo install -m 644 deploy/systemd/ticket-api-cortex-jira-watchdog.timer /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now ticket-api-cortex-jira-watchdog.timer
+#
+# Tune stale threshold (seconds): drop-in with Environment=TICKET_API_AUTOMATION_STALE_SEC=420
+
+[Unit]
+Description=ticket-api watchdog (restart Cortex-Jira automation if down or log stale)
+Documentation=file:/opt/ticket-api/docs/MAINTENANCE.md
+After=network-online.target
+
+[Service]
+Type=oneshot
+Environment=TICKET_API_ROOT=/opt/ticket-api
+Environment=TICKET_API_AUTOMATION_LOG=/var/log/ticket_api.log
+Environment=TICKET_API_AUTOMATION_STALE_SEC=300
+ExecStart=/opt/ticket-api/scripts/systemd_watchdog_cortex_automation.sh

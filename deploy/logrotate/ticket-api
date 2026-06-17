@@ -1,0 +1,12 @@
+# Install: sudo install -m 644 deploy/logrotate/ticket-api /etc/logrotate.d/ticket-api
+# copytruncate: safe with systemd StandardOutput=append (no HUP needed).
+
+/var/log/ticket_api.log {
+    daily
+    rotate 14
+    compress
+    delaycompress
+    missingok
+    notifempty
+    copytruncate
+}

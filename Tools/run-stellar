@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# Stellar ↔ Jira only (used in stellar-only GitHub export as Tools/run).
+set -euo pipefail
+TOOLS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(cd "$TOOLS/.." && pwd)"
+cd "$ROOT"
+export PYTHONPATH="$ROOT"
+VENV_PY="$ROOT/.venv/bin/python3"
+
+_ensure_venv() {
+  if [[ ! -x "$VENV_PY" ]]; then
+    echo "[Tools/run] Missing $ROOT/.venv — run: bash Tools/setup_env.sh" >&2
+    exit 1
+  fi
+}
+
+_usage() {
+  cat <<'EOF'
+Tools/run — Stellar Cyber → Jira AIxSOC
+
+  stellar-verify        Stellar API + Jira 連線
+  stellar-case          查一筆 Stellar Case
+  stellar-detail        Case 完整 bundle
+  stellar-jira-dry-run  建票預覽（--create 才建票）
+  stellar-sync-dry-run  輪詢一輪，不建票
+  stellar-poll          輪詢一輪並建 Jira
+  stellar-automation    常駐輪詢
+  stellar-writeback     Jira→Stellar 回寫
+  compile-check         python -m compileall app scripts
+  serve                   啟動 webhook API（./serve_api）
+EOF
+}
+
+cmd="${1:-}"; shift || true
+case "$cmd" in
+  ""|-h|--help|help) _usage ;;
+  compile-check)
+    _ensure_venv
+    "$VENV_PY" -m compileall "$ROOT/app" "$ROOT/scripts" -q
+    echo "[Tools/run] compile-check OK"
+    ;;
+  stellar-case)
+    _ensure_venv
+    exec "$VENV_PY" "$ROOT/scripts/query_stellar_case.py" "$@"
+    ;;
+  stellar-verify)
+    _ensure_venv
+    exec "$VENV_PY" "$ROOT/scripts/verify_stellar_integration.py" "$@"
+    ;;
+  stellar-detail)
+    _ensure_venv
+    exec "$VENV_PY" "$ROOT/scripts/query_stellar_case_detail.py" "$@"
+    ;;
+  stellar-jira-dry-run)
+    _ensure_venv
+    exec "$VENV_PY" "$ROOT/scripts/stellar_to_jira.py" "$@"
+    ;;
+  stellar-sync-dry-run)
+    _ensure_venv
+    exec "$VENV_PY" "$ROOT/scripts/poll_stellar_to_jira.py" --dry-run "$@"
+    ;;
+  stellar-poll)
+    _ensure_venv
+    exec "$VENV_PY" "$ROOT/scripts/poll_stellar_to_jira.py" "$@"
+    ;;
+  stellar-automation)
+    _ensure_venv
+    exec "$VENV_PY" "$ROOT/scripts/stellar_jira_automation.py" "$@"
+    ;;
+  stellar-writeback)
+    _ensure_venv
+    exec "$VENV_PY" "$ROOT/scripts/jira_stellar_writeback.py" "$@"
+    ;;
+  serve)
+    exec "$ROOT/serve_api" "$@"
+    ;;
+  *)
+    echo "Unknown command: ${cmd:-}" >&2
+    _usage >&2
+    exit 1
+    ;;
+esac

@@ -1,0 +1,177 @@
+#!/usr/bin/env bash
+# Unified engineering entrypoint: verification, sync dry-run, fetch, venv compile check.
+set -euo pipefail
+TOOLS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(cd "$TOOLS/.." && pwd)"
+cd "$ROOT"
+export PYTHONPATH="$ROOT"
+VENV_PY="$ROOT/.venv/bin/python3"
+
+_ensure_venv() {
+  if [[ ! -x "$VENV_PY" ]]; then
+    echo "[Tools/run] Missing $ROOT/.venv — run: bash Tools/setup_env.sh" >&2
+    exit 1
+  fi
+}
+
+_usage() {
+  cat <<'EOF'
+Tools/run — ticket-api 工程驗證與維運入口
+
+用法: Tools/run <command> [參數...]
+
+  verify-e2e      連線 → 欄位對照（非阻斷）→ 同步 dry-run（等同舊版 ./verify_e2e）
+  connections   Cortex 各 source + Jira /rest/api/3/myself
+  field-map       Jira createmeta 與 Cortex 樣本欄位（可傳腳本原有參數）
+  sync-dry-run    整輪 Cortex→Jira 同步，不建票、不進位浮水印
+  poll            單次同步（預設正式；可加 --dry-run）
+  automation      常駐輪詢（例如 --interval 300 [--dry-run]）
+  fetch           依建立日區間拉 Cortex（scripts/fetch_cortex_incidents_range.py 參數）
+  sync-creation-range  依建立日區間拉 Cortex 並走與 poll 相同的建票邏輯（見 scripts）
+  normalize-logo  裁切／去留白，產生 assets/jjnet_header_logo.png（月報頁首用）
+  report          Cortex XDR 月報 Word（scripts/generate_cortex_xdr_report.py，輸出 reports/）
+  install-host    新主機快速安裝（deploy/install_middleware_host.sh，見 --help）
+  compile-check   python -m compileall app scripts（快速語法檢查）
+  stellar-case    查詢 Stellar Cyber 一筆 Case（需 STELLAR_*；見 env.example）
+  stellar-verify  Stellar API + Jira AIXSOC 連線驗證
+  stellar-detail  Stellar case 完整 bundle（alerts/observables/…）
+  stellar-jira-dry-run  Stellar→Jira 建票預覽（加 --create 才真的建票）
+  stellar-sync-dry-run  Stellar 輪詢一輪，不建票、不進位浮水印
+  stellar-poll      Stellar 輪詢一輪並建 Jira（AIxSOC）
+  stellar-automation  Stellar↔Jira 常駐（預設 30s；見 STELLAR_AUTOMATION_*）
+  stellar-writeback   Jira→Stellar 回寫（--issue-key AIXSOC-3；加 --dry-run 預覽）
+  stellar-darktrace-report  Stellar Darktrace 事件報表 CSV/JSON（輸出 reports/）
+  stellar-darktrace-monthly  Stellar Darktrace 月報 Word（版型同 Cortex report）
+  git             測試 VM push 到 GitHub（setup / check / push；見 Tools/git help）
+  serve           動 API（等同 ./serve_api）
+
+範例:
+  Tools/run verify-e2e
+  Tools/run field-map --source-id tenant_a
+  Tools/run fetch --date 2026-05-14
+  Tools/run sync-creation-range --date 2026-05-14 --dry-run
+  sudo Tools/run install-host --with-systemd --with-watchdog
+  Tools/run automation --interval 300
+EOF
+}
+
+cmd="${1:-}"; shift || true
+case "$cmd" in
+  ""|-h|--help|help)
+    _usage
+    exit 0
+    ;;
+  verify-e2e)
+    _ensure_venv
+    echo "=== 1/3 connections ==="
+    "$VENV_PY" "$ROOT/scripts/verify_connections.py"
+    echo "=== 2/3 field-map (informational) ==="
+    set +e
+    "$VENV_PY" "$ROOT/scripts/verify_cortex_jira_fields.py"
+    fv=$?
+    set -e
+    if [[ "$fv" -ne 0 ]]; then
+      echo "[Tools/run] field-map exit $fv — see MAINTENANCE.md; gaps OK if using field map JSON." >&2
+    fi
+    echo ""
+    echo "=== 3/3 sync-dry-run ==="
+    "$VENV_PY" "$ROOT/scripts/poll_cortex_to_jira.py" --dry-run
+    echo ""
+    echo "[Tools/run] verify-e2e completed successfully."
+    ;;
+  connections)
+    _ensure_venv
+    exec "$VENV_PY" "$ROOT/scripts/verify_connections.py" "$@"
+    ;;
+  field-map)
+    _ensure_venv
+    exec "$VENV_PY" "$ROOT/scripts/verify_cortex_jira_fields.py" "$@"
+    ;;
+  sync-dry-run)
+    _ensure_venv
+    exec "$VENV_PY" "$ROOT/scripts/poll_cortex_to_jira.py" --dry-run "$@"
+    ;;
+  poll)
+    _ensure_venv
+    exec "$VENV_PY" "$ROOT/scripts/poll_cortex_to_jira.py" "$@"
+    ;;
+  automation)
+    _ensure_venv
+    exec "$VENV_PY" "$ROOT/scripts/cortex_jira_automation.py" "$@"
+    ;;
+  fetch)
+    _ensure_venv
+    exec "$VENV_PY" "$ROOT/scripts/fetch_cortex_incidents_range.py" "$@"
+    ;;
+  sync-creation-range)
+    _ensure_venv
+    exec "$VENV_PY" "$ROOT/scripts/sync_cortex_creation_range_to_jira.py" "$@"
+    ;;
+  normalize-logo)
+    _ensure_venv
+    exec "$VENV_PY" "$ROOT/scripts/normalize_report_logo.py" "$@"
+    ;;
+  report)
+    _ensure_venv
+    exec "$VENV_PY" "$ROOT/scripts/generate_cortex_xdr_report.py" "$@"
+    ;;
+  install-host)
+    exec bash "$ROOT/deploy/install_middleware_host.sh" "$@"
+    ;;
+  compile-check)
+    _ensure_venv
+    "$VENV_PY" -m compileall "$ROOT/app" "$ROOT/scripts" -q
+    echo "[Tools/run] compile-check OK"
+    ;;
+  stellar-case)
+    _ensure_venv
+    exec "$VENV_PY" "$ROOT/scripts/query_stellar_case.py" "$@"
+    ;;
+  stellar-verify)
+    _ensure_venv
+    exec "$VENV_PY" "$ROOT/scripts/verify_stellar_integration.py" "$@"
+    ;;
+  stellar-detail)
+    _ensure_venv
+    exec "$VENV_PY" "$ROOT/scripts/query_stellar_case_detail.py" "$@"
+    ;;
+  stellar-jira-dry-run)
+    _ensure_venv
+    exec "$VENV_PY" "$ROOT/scripts/stellar_to_jira.py" "$@"
+    ;;
+  stellar-sync-dry-run)
+    _ensure_venv
+    exec "$VENV_PY" "$ROOT/scripts/poll_stellar_to_jira.py" --dry-run "$@"
+    ;;
+  stellar-poll)
+    _ensure_venv
+    exec "$VENV_PY" "$ROOT/scripts/poll_stellar_to_jira.py" "$@"
+    ;;
+  stellar-automation)
+    _ensure_venv
+    exec "$VENV_PY" "$ROOT/scripts/stellar_jira_automation.py" "$@"
+    ;;
+  stellar-writeback)
+    _ensure_venv
+    exec "$VENV_PY" "$ROOT/scripts/jira_stellar_writeback.py" "$@"
+    ;;
+  stellar-darktrace-report)
+    _ensure_venv
+    exec "$VENV_PY" "$ROOT/scripts/generate_stellar_darktrace_report.py" "$@"
+    ;;
+  stellar-darktrace-monthly)
+    _ensure_venv
+    exec "$VENV_PY" "$ROOT/scripts/generate_stellar_darktrace_monthly_report.py" "$@"
+    ;;
+  git)
+    exec bash "$ROOT/Tools/git" "$@"
+    ;;
+  serve)
+    exec "$ROOT/serve_api" "$@"
+    ;;
+  *)
+    echo "Unknown command: ${cmd:-}" >&2
+    _usage >&2
+    exit 1
+    ;;
+esac

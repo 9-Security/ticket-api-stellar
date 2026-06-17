@@ -1,0 +1,19 @@
+[
+  {
+    "source_id": "customer_a",
+    "customer_code": "JJ",
+    "base_url": "https://api-example.xdr.us.paloaltonetworks.com",
+    "api_key_id": "${CORTEX_CUSTOMER_A_API_KEY_ID}",
+    "api_key": "${CORTEX_CUSTOMER_A_API_KEY}",
+    "auth_type": "advanced",
+    "timeout_seconds": 60
+  },
+  {
+    "source_id": "customer_b",
+    "customer_code": "AB",
+    "base_url": "https://api-other.xdr.eu.paloaltonetworks.com",
+    "api_key_id": "${CORTEX_CUSTOMER_B_API_KEY_ID}",
+    "api_key": "${CORTEX_CUSTOMER_B_API_KEY}",
+    "auth_type": "standard"
+  }
+]

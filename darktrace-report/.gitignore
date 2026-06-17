@@ -1,0 +1,10 @@
+.venv/
+.env
+reports/*
+!reports/.gitkeep
+__pycache__/
+*.pyc
+.DS_Store
+*.docx
+chart_*.png
+_embed_*
