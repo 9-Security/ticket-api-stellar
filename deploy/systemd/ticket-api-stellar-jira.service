@@ -1,0 +1,45 @@
+# Stellar Cyber → Jira AIxSOC polling daemon (parallel to ticket-api-cortex-jira.service).
+#
+# Install:
+#   sudo install -m 644 deploy/systemd/ticket-api-stellar-jira.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now ticket-api-stellar-jira.service
+#
+# Logs: /var/log/ticket_api_stellar.log (or journalctl -u ticket-api-stellar-jira.service)
+
+[Unit]
+Description=ticket-api Stellar Cyber to Jira sync (polling daemon)
+Documentation=file:/opt/ticket-api/docs/MAINTENANCE.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/ticket-api
+
+EnvironmentFile=-/opt/ticket-api/.env
+Environment=PYTHONPATH=/opt/ticket-api
+
+# Interval from .env STELLAR_AUTOMATION_INTERVAL_SECONDS (default 30).
+ExecStart=/opt/ticket-api/Tools/run stellar-automation
+
+Restart=on-failure
+RestartSec=10
+RestartPreventExitStatus=2
+StartLimitIntervalSec=300
+StartLimitBurst=15
+
+TimeoutStopSec=120
+KillSignal=SIGTERM
+KillMode=mixed
+
+Nice=5
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+StandardOutput=append:/var/log/ticket_api_stellar.log
+StandardError=append:/var/log/ticket_api_stellar.log
+SyslogIdentifier=ticket-api-stellar-jira
+
+[Install]
+WantedBy=multi-user.target

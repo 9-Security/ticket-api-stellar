@@ -1,0 +1,6 @@
+# Copy to config/git_remote (gitignored) and set your GitHub repo URL:
+#   cp config/git_remote.example config/git_remote
+#   echo 'https://github.com/<org>/ticket-api.git' > config/git_remote
+#
+# Or pass on setup:  ./Tools/git setup --remote https://github.com/<org>/ticket-api.git
+https://github.com/REPLACE_ME/ticket-api.git

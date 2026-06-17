@@ -1,0 +1,17 @@
+.env
+config/git_remote
+config/git_remote_stellar
+.build/
+.venv/
+venv/
+darktrace-report/.venv/
+data/*.lock
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+data/*.sqlite
+data/automation.log
+reports/
+scripts/Cortex_XDR_Monthly_Report_*.docx
+scripts/chart_*_cortex.png
