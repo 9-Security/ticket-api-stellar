@@ -24,6 +24,7 @@ Tools/git — 測試環境 push 程式到 GitHub（不含 .env、SQLite）
   export-stellar [目錄]       產生僅 Stellar 線的目錄樹（預設 .build/stellar-export）
   check-stellar [目錄]        確認 export 目錄無機密、無 Cortex 程式
   push-stellar [-m "訊息"]    export → 在獨立目錄 commit → push（不含 Cortex 線）
+  push-full                  推送本機 full 分支（Cortex + Stellar 整包）到 origin/full
 
 第一次（測試 VM）:
   整包（Cortex + Stellar）:
@@ -37,6 +38,10 @@ Tools/git — 測試環境 push 程式到 GitHub（不含 .env、SQLite）
   2. ./Tools/git setup-stellar --remote https://github.com/<org>/ticket-api-stellar.git
   3. ./Tools/git check-stellar
   4. ./Tools/git push-stellar -m "Stellar → Jira AIxSOC"
+
+  整包另開分支 full（同 repo，含 Cortex + Stellar）:
+  1. git checkout -b full && git add -A && git commit   # 若尚未 commit
+  2. ./Tools/git push-full   # 或見下方 token 單行 push
 
 地端正式機 clone（Stellar 專用 repo）:
   git clone https://github.com/<org>/ticket-api-stellar.git /opt/ticket-api
@@ -296,6 +301,31 @@ _cmd_push_stellar() {
   echo "[Tools/git] push-stellar done → $url (branch $DEFAULT_BRANCH)"
 }
 
+_cmd_push_full() {
+  _ensure_git
+  local url
+  url="$(_stellar_remote_url "")"
+  if [[ -z "$url" || "$url" == *REPLACE_ME* ]]; then
+    url="$(_remote_url "")"
+  fi
+  if [[ -z "$url" || "$url" == *REPLACE_ME* ]]; then
+    echo "[Tools/git] Set remote: ./Tools/git setup-stellar --remote <URL>" >&2
+    exit 1
+  fi
+  if ! git -C "$ROOT" rev-parse --verify full &>/dev/null; then
+    echo "[Tools/git] missing branch 'full' in $ROOT" >&2
+    exit 1
+  fi
+  if git -C "$ROOT" remote get-url origin &>/dev/null; then
+    git -C "$ROOT" remote set-url origin "$url"
+  else
+    git -C "$ROOT" remote add origin "$url"
+  fi
+  _cmd_check
+  git -C "$ROOT" push -u origin full
+  echo "[Tools/git] push-full done → $url (branch full)"
+}
+
 cmd="${1:-}"; shift || true
 case "$cmd" in
   ""|-h|--help|help) _usage ;;
@@ -308,6 +338,7 @@ case "$cmd" in
   export-stellar) _cmd_export_stellar "$@" ;;
   check-stellar) _cmd_check_stellar "$@" ;;
   push-stellar) _cmd_push_stellar "$@" ;;
+  push-full) _cmd_push_full "$@" ;;
   *)
     echo "Unknown command: ${cmd:-}" >&2
     _usage >&2
