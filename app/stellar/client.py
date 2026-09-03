@@ -2,19 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 from urllib.parse import urlencode
 
 import httpx
 
 from app.stellar.auth import fetch_access_token
-
-
-class StellarAPIError(RuntimeError):
-    def __init__(self, message: str, *, status_code: int | None = None, body: Any = None) -> None:
-        super().__init__(message)
-        self.status_code = status_code
-        self.body = body
+from app.stellar.errors import StellarAPIError
+from app.stellar.http_errors import wrap_transport_error
 
 
 class StellarClient:
@@ -26,12 +22,15 @@ class StellarClient:
         timeout_seconds: float = 60.0,
         verify_tls: bool = True,
         tenant_id: str | None = None,
+        http_max_retries: int = 0,
     ) -> None:
         self._base = base_url.rstrip("/")
         self._api_key = api_key
         self._timeout = httpx.Timeout(timeout_seconds)
+        self._timeout_seconds = float(timeout_seconds)
         self._verify_tls = verify_tls
         self._tenant_id = tenant_id.strip() if tenant_id and tenant_id.strip() else None
+        self._http_max_retries = max(0, int(http_max_retries))
         self._jwt: str | None = None
         self._http: httpx.AsyncClient | None = None
 
@@ -64,13 +63,49 @@ class StellarClient:
         return {"Authorization": f"Bearer {jwt}"}
 
     async def _request(self, method: str, path: str, *, params: dict[str, Any] | None = None) -> Any:
+        attempts = 1 + (self._http_max_retries if method.upper() == "GET" else 0)
+        last_exc: Exception | None = None
+        for attempt in range(attempts):
+            try:
+                return await self._request_once(method, path, params=params)
+            except StellarAPIError as e:
+                last_exc = e
+                retryable = e.error_type in ("timeout", "http_5xx", "transport")
+                if not retryable or attempt >= attempts - 1:
+                    raise
+                await asyncio.sleep(min(2.0**attempt, 8.0))
+            except httpx.HTTPError as e:
+                last_exc = e
+                wrapped = wrap_transport_error(
+                    e,
+                    method=method,
+                    path=path,
+                    timeout_seconds=self._timeout_seconds,
+                )
+                if wrapped.error_type not in ("timeout", "transport") or attempt >= attempts - 1:
+                    raise wrapped from e
+                last_exc = wrapped
+                await asyncio.sleep(min(2.0**attempt, 8.0))
+        if last_exc:
+            raise last_exc
+        raise StellarAPIError(f"Stellar request failed for {method} {path}", error_type="transport")
+
+    async def _request_once(self, method: str, path: str, *, params: dict[str, Any] | None = None) -> Any:
         jwt = await self._ensure_jwt()
         url = f"{self._base}/connect/api/v1/{path.lstrip('/')}"
         if params:
             q = {k: v for k, v in params.items() if v is not None}
             if q:
                 url = f"{url}?{urlencode(q)}"
-        response = await self._client().request(method, url, headers=self._auth_headers(jwt))
+        try:
+            response = await self._client().request(method, url, headers=self._auth_headers(jwt))
+        except httpx.HTTPError as e:
+            raise wrap_transport_error(
+                e,
+                method=method,
+                path=path,
+                timeout_seconds=self._timeout_seconds,
+            ) from e
         if response.status_code == 401:
             self._jwt = None
             jwt = await self._ensure_jwt()
@@ -255,7 +290,12 @@ class StellarClient:
     async def _post_json(self, path: str, body: dict[str, Any]) -> Any:
         jwt = await self._ensure_jwt()
         url = f"{self._base}/connect/api/v1/{path.lstrip('/')}"
-        response = await self._client().post(url, headers=self._auth_headers(jwt), json=body)
+        try:
+            response = await self._client().post(url, headers=self._auth_headers(jwt), json=body)
+        except httpx.HTTPError as e:
+            raise wrap_transport_error(
+                e, method="POST", path=path, timeout_seconds=self._timeout_seconds
+            ) from e
         if response.status_code == 401:
             self._jwt = None
             jwt = await self._ensure_jwt()
@@ -281,7 +321,12 @@ class StellarClient:
     async def _put_json(self, case_id: str, body: dict[str, Any]) -> Any:
         jwt = await self._ensure_jwt()
         url = f"{self._base}/connect/api/v1/cases/{case_id}"
-        response = await self._client().put(url, headers=self._auth_headers(jwt), json=body)
+        try:
+            response = await self._client().put(url, headers=self._auth_headers(jwt), json=body)
+        except httpx.HTTPError as e:
+            raise wrap_transport_error(
+                e, method="PUT", path=f"cases/{case_id}", timeout_seconds=self._timeout_seconds
+            ) from e
         if response.status_code == 401:
             self._jwt = None
             jwt = await self._ensure_jwt()

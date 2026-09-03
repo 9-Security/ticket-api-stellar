@@ -104,11 +104,12 @@ cp env.example .env
    `CORTEX_ACME_API_KEY_ID=...`、`CORTEX_ACME_API_KEY=...`（**不要**把密鑰寫進 JSON 檔再提交到 Git）。
 4. **編輯 `cortex_sources.json`**（路徑預設為專案根下 `config/cortex_sources.json`，或由 **`CORTEX_SOURCES_PATH`** 指定）：在 JSON **陣列末尾新增一筆物件**，欄位：  
    - **`source_id`**：上一步的 id  
-   - **`customer_code`**：Jira **案件編號** 用的客戶代號（2–16 字英數，例如 `JJ` → `XSOC-JJ-2026-05-21-0001`）  
+   - **`customer_code`**：Jira **案件編號** 用的客戶代號（2–16 字英數，例如 `JJ` → `XSOC-JJ-260623-001`；當日第二筆為 `…-002`）  
    - **`base_url`**：該租戶 API 主機（與單租戶時相同風格，例如 `https://api-xxxxx.xdr.xx.paloaltonetworks.com`）  
    - **`api_key_id`** / **`api_key`**：可寫明文字，或使用 **`${CORTEX_ACME_API_KEY_ID}`** 形式引用 `.env`  
    - **`auth_type`**：`standard` 或 `advanced`（與主控台金鑰類型一致）  
    - 可選 **`timeout_seconds`**：省略則使用 **`CORTEX_TIMEOUT_SECONDS`**
+   - 可選 **`notify_emails`**：該租戶專用 SOC 通知收件者（逗號分隔），與 **`SOC_NOTIFY_TO`** 合併
 5. **若從「只有 .env」改成「第一次啟用多租戶檔」**：陣列裡必須包含**所有**要輪詢的租戶（含既有那一台），因為一旦檔案為**非空陣列**，程式**只認 JSON 內的來源**，不再讀頂層 `CORTEX_BASE_URL`。
 6. **重啟會讀設定的進程**：例如 **`systemctl restart ticket-api-cortex-jira`** 或重跑 **`./Tools/run automation`**（設定有快取，長駐程式需重啟才保證載入新檔）。
 7. **驗證**（建議依序）：  
@@ -137,8 +138,47 @@ cp env.example .env
 | `SYNC_FIELD_MAP_PATH` | Cortex incident 欄位 → Jira `customfield_*` 對照（可選）。 |
 | `SYNC_LOOKBACK_MINUTES` | 無浮水印時第一次回溯分鐘數。 |
 | `SYNC_PAGE_SIZE` | 每頁筆數。 |
+| `SYNC_MAX_PAGES` | 每輪每來源最多分頁數（預設 40；單輪上限約 `SYNC_PAGE_SIZE × SYNC_MAX_PAGES`）。 |
+| `SYNC_ENRICH_CONCURRENCY` | 每輪並行 `get_incident_extra_data` 上限（預設 5）；同步回傳含 **`enrich_failures`** 計數。 |
 | `SYNC_SUMMARY_TEMPLATE` | Jira **Summary（Work 標題）**；預設 **`[{severity}][{event_name}][{customer_code}]`**（`{客戶代號}` 同義）。`{event_name}` 需 **`SYNC_FETCH_EVENT_NAME=true`**（extra_data）。 |
 | `SYNC_API_TOKEN` | 若設定，HTTP **`/v1/sync/*`** 與 **`/v1/cortex/incidents/by-date-range`** 皆需 **`X-Sync-Token`** 標頭。 |
+
+### 4.6 SOC 郵件通知（建票後）
+
+Cortex **XSOC** 與 Stellar **AIxSOC** 在**成功建立 Jira 工單**後（非 `--dry-run`），可自動寄信通知 SOC 人員。
+
+#### Resend（無公司 SMTP 時建議）
+
+1. 至 [resend.com](https://resend.com) 註冊並建立 **API Key**（`re_…`）。
+2. **正式環境**：在 Resend 驗證寄件網域（DNS SPF/DKIM），`SOC_NOTIFY_FROM` 使用該網域信箱。
+3. **測試**：未驗證網域前可用 `SOC_NOTIFY_FROM=onboarding@resend.dev`，但**只能寄到 Resend 帳號信箱**。
+4. `.env` 範例：
+
+```bash
+SOC_NOTIFY_ENABLED=true
+RESEND_API_KEY=re_xxxxxxxx
+SOC_NOTIFY_FROM=ticket-api@yourdomain.com
+SOC_NOTIFY_TO=soc@example.com
+```
+
+程式預設以 **Resend HTTP API** 寄信（不需 `SMTP_HOST`）。設了 `RESEND_API_KEY` 時亦會自動帶入 Resend SMTP 預設值，必要時可改走 `smtp.resend.com:465`。
+
+#### 通用變數
+
+| 變數 | 說明 |
+|------|------|
+| `SOC_NOTIFY_ENABLED` | `true` 時啟用（預設 `false`）。 |
+| `RESEND_API_KEY` | Resend API 金鑰；有值時優先走 Resend API。 |
+| `SOC_NOTIFY_FROM` | 寄件者（須為 Resend 允許的網域或測試地址）。 |
+| `SOC_NOTIFY_TO` | SOC 收件者（逗號或分號分隔）。 |
+| `SOC_NOTIFY_CC` | 可選 CC。 |
+| `SOC_NOTIFY_SUBJECT_TEMPLATE` | 主旨模板（Cortex 預設 **`<JJNET XMDR告警> 風險等級：[{severity}] [{customer_code}] 資安事件 [{event_name}]`**）。 |
+| `SMTP_*` | 非 Resend 或改走 SMTP relay 時使用（見 `env.example`）。 |
+
+- **多租戶**：可在 `cortex_sources.json` 各來源加可選 **`notify_emails`**，與全域 **`SOC_NOTIFY_TO`** 合併（去重）。
+- **測試**：`./Tools/run notify-test`。
+- **失敗處理**：寄信失敗**不會**阻擋建票；`created[].notify` 含 `provider`（`resend` / `smtp`）、`sent` / `error`。
+- **Stellar / Cortex 線**：Stellar 內文為六欄位（告警名稱、嚴重程度、Created、host、user、MITRE Tactics）。**Cortex** 為 XMDR 模板（**案件編號**、告警名稱、嚴重程度、XDR結果、**偵測時間**（primary alert `detection_timestamp`，否則 incident `creation_time`；`Asia/Taipei`）、檔案路徑、主機資訊區塊、MITRE ATT&CK；**事件描述**／**建議處置作為**留空供值班填寫）；primary alert 欄位來自 sync 時 **`get_incident_extra_data`** enrich（與 `event_name`／`alert_actions` 同一 API 呼叫）。**變更 `app/notify` 後須重啟 `cortex_jira_automation`（或 `poll`）行程**才會載入新模板。
 
 ---
 
@@ -254,7 +294,7 @@ tail -f /var/log/ticket_api.log
 
 **並行**：`poll`、automation、`POST /v1/sync/.../run` 共用 **`data/sync_state.sqlite.lock`** 檔案鎖，避免雙重輪詢。若回傳 **`error: sync_lock`**，表示已有另一同步在跑。
 
-**建票中斷**：正式建票前會在 SQLite 寫入 **`__pending__`**；若 Jira 已建但尚未寫入 key，下一輪會用 description 內 `XDR Incident ID:` 嘗試對回 Jira key 再寫入 SQLite。
+**建票中斷**：正式建票前會在 SQLite 寫入 **`__pending__`**；若 Jira 已建但尚未寫入 key，下一輪會用 description 內 `XDR Incident ID:`（Cortex）或 **`Stellar Case ID:`**（Stellar）嘗試對回 Jira key 再寫入 SQLite。
 
 ### 6.5 依建立時間區間補開票（回填／測試）
 
@@ -274,6 +314,8 @@ tail -f /var/log/ticket_api.log
 
 ### 6.6 Stellar Cyber → Jira（AIxSOC，平行線）
 
+**獨立部署／獨立 Git repo**：`./Tools/run export-stellar-repo` 產生 **`stellar-jira/`**（僅 Stellar 線程式與設定，無 Cortex）。於該目錄 `git init` 後可推送到另一遠端；原始碼仍以本 monorepo 的 `app/stellar*` 為準，變更後需重新匯出。
+
 與 Cortex **XSOC** 線分離：狀態庫 **`STELLAR_SYNC_STATE_DB`**（預設 `data/stellar_sync_state.sqlite`）、鎖檔 **`*.lock`** 獨立，不共用 Cortex 的 `data/sync_state.sqlite`。
 
 | 指令 | 用途 |
@@ -283,10 +325,10 @@ tail -f /var/log/ticket_api.log
 | `./Tools/run stellar-poll` | 一輪輪詢並建 Jira（略過已在 SQLite 的 case `_id`）。 |
 | `./Tools/run stellar-automation` | 常駐：每 **`STELLAR_AUTOMATION_INTERVAL_SECONDS`**（預設 **30**）秒一輪—Stellar 新 case 建 Jira + 已連結票 Jira→Stellar 欄位回寫（**`STELLAR_AUTOMATION_JIRA_WRITEBACK`**）。 |
 | `./Tools/run stellar-jira-dry-run --case-id <_id>` | 單筆預覽；加 **`--create`** 才建票。 |
-| `./Tools/run stellar-darktrace-report` | **Darktrace 事件報表**（獨立於 Jira 同步）：分頁 `GET /cases` → 每 case `GET /cases/{id}/alerts`，篩 `event_source` / `dev_class` = `darktrace`；輸出 **`reports/stellar_darktrace_*.csv`** 與 **`.json`**。可加 **`--since-date` / `--until-date`**、**`--timezone Asia/Taipei`**。 |
-| `./Tools/run stellar-darktrace-monthly` | **Darktrace 月報 Word**（版型同 Cortex **`./Tools/run report`**）：KPI 圖、**§二 Model Alert 等級／分數統計**、MITRE technique 表、Top 10（**攻擊類型**、**處理進度**留空）、**§五 高風險事件深度分析**（5 筆）、**§六 整體建議**（預設三則改善建議）。例：**`--start 2026-05-01 --end 2026-05-31`**。 |
+| `./Tools/run stellar-darktrace-report` | **Darktrace 事件報表**（多租戶）：**`--tenant <source_id>`**、**`--product darktrace`**、**`--month YYYY-MM`** 或 **`--since-date` / `--until-date`**；輸出 `reports/stellar_darktrace_*.csv` / `.json`。租戶設定見 **`config/stellar_tenants.json`**（範例 `config/stellar_tenants.example.json`）。 |
+| `./Tools/run stellar-darktrace-monthly` | **Darktrace 月報 Word**（多租戶，版型同 Cortex **`./Tools/run report`**）：**`--tenant`**、**`--product darktrace`**、**`--month YYYY-MM`** 或 **`--start` / `--end`**。 |
 
-**環境變數**（見 `env.example`）：**`STELLAR_*`**（含 **`STELLAR_JIRA_PROJECT_KEY=AIXSOC`**）、**`STELLAR_POLL_SOURCE_ID`**、**`STELLAR_SYNC_LOOKBACK_MINUTES`**、**`STELLAR_SYNC_PAGE_SIZE`**。輪詢依 Stellar case **`modified_at`** 與 meta **`last_max_mod_ms:<STELLAR_POLL_SOURCE_ID>`**；dry-run 與正式差異同 **§6.4**（建票失敗不推過該筆浮水印）。
+**環境變數**（見 `env.example`）：**`STELLAR_*`**（含 **`STELLAR_JIRA_PROJECT_KEY=AIXSOC`**）、**`STELLAR_POLL_SOURCE_ID`**、**`STELLAR_SYNC_LOOKBACK_MINUTES`**、**`STELLAR_SYNC_PAGE_SIZE`**、**`STELLAR_SYNC_MAX_PAGES`**。輪詢依 Stellar case **`modified_at`** 與 meta **`last_max_mod_ms:<STELLAR_POLL_SOURCE_ID>`**；dry-run 與正式差異同 **§6.4**（建票失敗不推過該筆浮水印）。
 
 **單次（cron）**：
 
@@ -335,13 +377,14 @@ sudo systemctl enable --now ticket-api-stellar-jira.service
 | `GET /v1/sync/cortex-to-jira/status` | 讀取 SQLite meta 與連結筆數；若設 **`SYNC_API_TOKEN`** 需 **`X-Sync-Token`**。 |
 | `POST /v1/webhooks/jira-stellar` | Jira → Stellar 回寫（assignee / 事件狀態 / 嚴重程度）；見 **§6.6**；需 **`STELLAR_WEBHOOK_TOKEN`** 或 **`SYNC_API_TOKEN`**。 |
 
-同步回傳若含 **`truncated: true`**，表示單輪輪詢已達內建分頁上限（預設最多約 `SYNC_PAGE_SIZE × 40` 筆），需縮短積壓或調大 **`SYNC_PAGE_SIZE`** 並再跑一輪。
+同步回傳若含 **`truncated: true`**，表示單輪輪詢已達分頁上限（預設約 `SYNC_PAGE_SIZE × SYNC_MAX_PAGES` 筆），可調大 **`SYNC_PAGE_SIZE`**、**`SYNC_MAX_PAGES`**（Stellar：**`STELLAR_SYNC_MAX_PAGES`**）並再跑一輪。
 
 啟動 API：
 
 ```bash
 ./serve_api
 # 預設 0.0.0.0:8000，可用 HOST、PORT 環境變數覆寫
+# 若未設 SYNC_API_TOKEN，啟動時會 log WARNING（/v1/sync 與 /v1/cortex 無需 X-Sync-Token）
 ```
 
 ---
@@ -382,7 +425,7 @@ sudo systemctl enable --now ticket-api-stellar-jira.service
 - 若 **`errors[].body.errors`** 出現 **`Specify a valid 'id' or 'name' for …`**（單選）：對照檔用 **`_jira_option_by_name`**，送 **`{"name":"…"}`**。若出現 **`Specify a valid value`**：改列 **`_jira_option_by_value`**，送 **`{"value":"…"}`**（兩者勿重複列同一 `customfield_*`）。**選項字串須與 Jira 完全一致**；程式僅對英文單詞做首字大寫（`high`→`High`），若 Jira 為中文選項需另擴對照或改 Jira 選項文字。
 - 若出現 **`must be a string`**（日期／時間類自訂欄位）：Cortex 常給毫秒時間戳（數字），請把該欄 **`customfield_*`** 列入 **`_jira_datetime_string_ms`**，程式會轉成 Jira 可接受的日期字串。
 - 若自訂欄在 Jira 為**短文字／段落**、但 Cortex 送的是**數字**（例如計數）：把該 **`customfield_*`** 列入 **`_jira_plain_string_value`**，程式會改送字串（見 **`config/cortex_jira_field_map.example.json`**）。
-- **案件編號**（`customfield_10060` 等）：由 middleware 產生 **`XSOC-{客戶代號}-{yyyy-mm-dd}-{0001}`**（非 Cortex `incident_id`）。客戶代號：多租戶在 **`cortex_sources.json`** 的 **`customer_code`**；單租戶用 **`CORTEX_CUSTOMER_CODE`**。序號依 **客戶代號 + 開票日** 存在 SQLite `meta`（`case_seq:JJ:2026-05-21`）；**`--dry-run` 不消耗序號**。環境變數：**`SYNC_CASE_ID_PREFIX`**、**`SYNC_CASE_ID_TIMEZONE`**、**`SYNC_CASE_ID_JIRA_FIELD`**。Cortex **`incident_id`** 僅寫入票內描述 **XDR Incident ID**。
+- **案件編號**（`customfield_10060` 等）：由 middleware 產生 **`XSOC-{客戶代號}-{yymmdd}-{001}`**（非 Cortex `incident_id`）。**`001` 為當日流水號**，每客戶代號每天從 001 起算、遞增至 002、003…（三位數，仍依 `SYNC_CASE_ID_TIMEZONE` 換日重置）。客戶代號：多租戶在 **`cortex_sources.json`** 的 **`customer_code`**；單租戶用 **`CORTEX_CUSTOMER_CODE`**。序號存在 SQLite `meta`（`case_seq:JJ:260623`）；**`--dry-run` 不消耗序號**。環境變數：**`SYNC_CASE_ID_PREFIX`**、**`SYNC_CASE_ID_TIMEZONE`**、**`SYNC_CASE_ID_JIRA_FIELD`**。Cortex **`incident_id`** 僅寫入票內描述 **XDR Incident ID**。
 - **Request Type（JSM）**：建票時寫入 **`customfield_10010`**，值為 **`portalKey/requestTypeKey`**（例如 威脅告警/XDR → `安全警報/事件`）。設定 **`JIRA_SERVICE_DESK_ID=2`** 可依 **`JIRA_ISSUE_TYPE_ID`** 自動解析，或設 **`JIRA_REQUEST_TYPE_VALUE`**；`./Tools/run field-map` 會列出各 issue type 對應字串。以 `/rest/api/3/issue` 建票若未帶此欄位，Jira 畫面上 Request Type 會是空白。
 - **告警名稱**：Cortex alert **`name`**（**`get_incident_extra_data`**），建票前取**第一個**去重後的名稱寫入 **`event_name`** → Jira **`customfield_10122`（告警名稱）**；以 ADF 送出（textarea；預設 **`SYNC_FETCH_EVENT_NAME=true`**）。
 - **遏制行動**：Cortex **Action** 在 **alert**（同一筆 **`get_incident_extra_data`**），彙整為 **`alert_actions`** → Jira **`customfield_10074`**（預設 **`SYNC_FETCH_ALERT_ACTIONS=true`**）。兩者任一為 true 即打一次 extra API；兩者皆 false 則不額外打 API。

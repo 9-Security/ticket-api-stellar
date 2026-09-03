@@ -6,7 +6,8 @@
     "api_key_id": "${CORTEX_CUSTOMER_A_API_KEY_ID}",
     "api_key": "${CORTEX_CUSTOMER_A_API_KEY}",
     "auth_type": "advanced",
-    "timeout_seconds": 60
+    "timeout_seconds": 60,
+    "notify_emails": "soc-team@example.com"
   },
   {
     "source_id": "customer_b",

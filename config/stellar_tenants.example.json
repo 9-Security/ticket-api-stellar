@@ -1,0 +1,11 @@
+[
+  {
+    "source_id": "jjnet",
+    "customer_code": "JJ",
+    "tenant_name": "JJNET",
+    "tenant_id": "${STELLAR_TENANT_ID}",
+    "products": ["darktrace"],
+    "jira_project_key": "AIXSOC",
+    "report_title": "JJNET"
+  }
+]

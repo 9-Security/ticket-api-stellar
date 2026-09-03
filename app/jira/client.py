@@ -25,6 +25,23 @@ class JiraClient:
         self._base = str(j.jira_base_url).rstrip("/")
         self._auth = (str(j.jira_user_email), str(j.jira_api_token))
         self._timeout = httpx.Timeout(timeout)
+        self._http: httpx.AsyncClient | None = None
+
+    async def aclose(self) -> None:
+        if self._http is not None:
+            await self._http.aclose()
+            self._http = None
+
+    async def __aenter__(self) -> JiraClient:
+        return self
+
+    async def __aexit__(self, *args: object) -> None:
+        await self.aclose()
+
+    def _client(self) -> httpx.AsyncClient:
+        if self._http is None:
+            self._http = httpx.AsyncClient(timeout=self._timeout)
+        return self._http
 
     async def get_issue(self, issue_key: str, *, fields: list[str] | None = None) -> dict[str, Any]:
         key = str(issue_key or "").strip()
@@ -34,13 +51,12 @@ class JiraClient:
         params: dict[str, str] = {}
         if fields:
             params["fields"] = ",".join(fields)
-        async with httpx.AsyncClient(timeout=self._timeout) as client:
-            r = await client.get(
-                url,
-                auth=self._auth,
-                params=params or None,
-                headers={"Accept": "application/json"},
-            )
+        r = await self._client().get(
+            url,
+            auth=self._auth,
+            params=params or None,
+            headers={"Accept": "application/json"},
+        )
         if r.status_code >= 400:
             raise JiraAPIError(
                 f"Jira HTTP {r.status_code} fetching issue {key}",
@@ -56,8 +72,7 @@ class JiraClient:
         if not key or not cid:
             raise ValueError("issue_key and comment_id are required")
         url = f"{self._base}/rest/api/3/issue/{key}/comment/{cid}"
-        async with httpx.AsyncClient(timeout=self._timeout) as client:
-            r = await client.get(url, auth=self._auth, headers={"Accept": "application/json"})
+        r = await self._client().get(url, auth=self._auth, headers={"Accept": "application/json"})
         if r.status_code >= 400:
             raise JiraAPIError(
                 f"Jira HTTP {r.status_code} fetching comment {cid} on {key}",
@@ -88,13 +103,12 @@ class JiraClient:
         if not key:
             raise ValueError("issue_key is required")
         url = f"{self._base}/rest/api/3/issue/{key}"
-        async with httpx.AsyncClient(timeout=self._timeout) as client:
-            r = await client.put(
-                url,
-                auth=self._auth,
-                json={"fields": fields},
-                headers={"Content-Type": "application/json", "Accept": "application/json"},
-            )
+        r = await self._client().put(
+            url,
+            auth=self._auth,
+            json={"fields": fields},
+            headers={"Content-Type": "application/json", "Accept": "application/json"},
+        )
         if r.status_code >= 400:
             raise JiraAPIError(
                 f"Jira HTTP {r.status_code} updating issue {key}",
@@ -107,8 +121,7 @@ class JiraClient:
         if not key:
             raise ValueError("issue_key is required")
         url = f"{self._base}/rest/api/3/issue/{key}/transitions"
-        async with httpx.AsyncClient(timeout=self._timeout) as client:
-            r = await client.get(url, auth=self._auth, headers={"Accept": "application/json"})
+        r = await self._client().get(url, auth=self._auth, headers={"Accept": "application/json"})
         if r.status_code >= 400:
             raise JiraAPIError(
                 f"Jira HTTP {r.status_code} listing transitions for {key}",
@@ -127,13 +140,12 @@ class JiraClient:
         if not key or not tid:
             raise ValueError("issue_key and transition_id are required")
         url = f"{self._base}/rest/api/3/issue/{key}/transitions"
-        async with httpx.AsyncClient(timeout=self._timeout) as client:
-            r = await client.post(
-                url,
-                auth=self._auth,
-                json={"transition": {"id": tid}},
-                headers={"Content-Type": "application/json", "Accept": "application/json"},
-            )
+        r = await self._client().post(
+            url,
+            auth=self._auth,
+            json={"transition": {"id": tid}},
+            headers={"Content-Type": "application/json", "Accept": "application/json"},
+        )
         if r.status_code >= 400:
             raise JiraAPIError(
                 f"Jira HTTP {r.status_code} transitioning issue {key}",
@@ -147,13 +159,12 @@ class JiraClient:
             return None
         url = f"{self._base}/rest/api/3/user/search"
         params = {"query": needle, "maxResults": 10}
-        async with httpx.AsyncClient(timeout=self._timeout) as client:
-            r = await client.get(
-                url,
-                auth=self._auth,
-                params=params,
-                headers={"Accept": "application/json"},
-            )
+        r = await self._client().get(
+            url,
+            auth=self._auth,
+            params=params,
+            headers={"Accept": "application/json"},
+        )
         if r.status_code >= 400:
             raise JiraAPIError(
                 f"Jira HTTP {r.status_code} searching user {needle}",
@@ -171,9 +182,6 @@ class JiraClient:
                 aid = user.get("accountId")
                 if aid and str(aid).strip():
                     return str(aid).strip()
-        for user in data:
-            if isinstance(user, dict) and user.get("accountId"):
-                return str(user["accountId"]).strip()
         return None
 
     async def set_assignee_by_email(self, issue_key: str, email: str) -> None:
@@ -189,13 +197,12 @@ class JiraClient:
 
     async def create_issue(self, fields: dict[str, Any]) -> dict[str, Any]:
         url = f"{self._base}/rest/api/3/issue"
-        async with httpx.AsyncClient(timeout=self._timeout) as client:
-            r = await client.post(
-                url,
-                auth=self._auth,
-                json={"fields": fields},
-                headers={"Content-Type": "application/json", "Accept": "application/json"},
-            )
+        r = await self._client().post(
+            url,
+            auth=self._auth,
+            json={"fields": fields},
+            headers={"Content-Type": "application/json", "Accept": "application/json"},
+        )
         if r.status_code >= 400:
             raise JiraAPIError(
                 f"Jira HTTP {r.status_code} creating issue",
@@ -217,30 +224,29 @@ class JiraClient:
         next_page_token: str | None = None
         headers = {"Content-Type": "application/json", "Accept": "application/json"}
 
-        async with httpx.AsyncClient(timeout=self._timeout) as client:
-            while True:
-                body: dict[str, Any] = {"jql": jql, "maxResults": max_results}
-                if fields:
-                    body["fields"] = fields
-                if next_page_token:
-                    body["nextPageToken"] = next_page_token
-                r = await client.post(url, auth=self._auth, json=body, headers=headers)
-                if r.status_code >= 400:
-                    raise JiraAPIError(
-                        f"Jira HTTP {r.status_code} searching issues",
-                        status_code=r.status_code,
-                        body=_safe_json(r),
-                    )
-                data = r.json()
-                batch = data.get("issues")
-                if isinstance(batch, list):
-                    issues.extend(x for x in batch if isinstance(x, dict))
-                if data.get("isLast") is True:
-                    break
-                token = data.get("nextPageToken")
-                if not token or not isinstance(token, str):
-                    break
-                next_page_token = token
+        while True:
+            body: dict[str, Any] = {"jql": jql, "maxResults": max_results}
+            if fields:
+                body["fields"] = fields
+            if next_page_token:
+                body["nextPageToken"] = next_page_token
+            r = await self._client().post(url, auth=self._auth, json=body, headers=headers)
+            if r.status_code >= 400:
+                raise JiraAPIError(
+                    f"Jira HTTP {r.status_code} searching issues",
+                    status_code=r.status_code,
+                    body=_safe_json(r),
+                )
+            data = r.json()
+            batch = data.get("issues")
+            if isinstance(batch, list):
+                issues.extend(x for x in batch if isinstance(x, dict))
+            if data.get("isLast") is True:
+                break
+            token = data.get("nextPageToken")
+            if not token or not isinstance(token, str):
+                break
+            next_page_token = token
         return issues
 
     async def find_issue_key_for_cortex_incident(self, project_key: str, incident_id: str) -> str | None:
@@ -249,6 +255,20 @@ class JiraClient:
         if not iid:
             return None
         needle = f"XDR Incident ID: {iid}"
+        jql = f'project = "{project_key}" AND description ~ "{_jql_escape(needle)}"'
+        issues = await self.search_issues(jql, fields=["key"], max_results=5)
+        for issue in issues:
+            key = str(issue.get("key") or "").strip()
+            if key:
+                return key
+        return None
+
+    async def find_issue_key_for_stellar_case(self, project_key: str, case_id: str) -> str | None:
+        """Recover Jira key after a crash between create and SQLite record (description contains case id)."""
+        cid = str(case_id).strip()
+        if not cid:
+            return None
+        needle = f"Stellar Case ID: {cid}"
         jql = f'project = "{project_key}" AND description ~ "{_jql_escape(needle)}"'
         issues = await self.search_issues(jql, fields=["key"], max_results=5)
         for issue in issues:

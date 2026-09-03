@@ -23,6 +23,7 @@
 | `report` | Cortex XDR 月報 Word（MITRE：`[TAxxxx] · Txxxx.xxx`；§三 **Top 10**；需連線拉 Issues/Cases） |
 | `install-host` | 新主機一鍵安裝（`deploy/install_middleware_host.sh`，`--help`） |
 | `compile-check` | `compileall` 快速語法檢查 |
+| `notify-test` | 發送一封 SOC 通知測試信（需 `SOC_NOTIFY_*` / `SMTP_*`） |
 | `stellar-case` | Stellar：查一筆 Case |
 | `stellar-verify` | Stellar API + Jira AIXSOC 連線 |
 | `stellar-detail` | Case bundle（alerts、observables、activities、summary） |
@@ -31,8 +32,10 @@
 | `stellar-poll` | Stellar 輪詢一輪並建 Jira（AIxSOC） |
 | `stellar-automation` | 常駐：Stellar 新 case 建票 + Jira→Stellar 狀態回寫（預設 30s，`STELLAR_AUTOMATION_JIRA_WRITEBACK`） |
 | `stellar-writeback` | Jira→Stellar：`--issue-key`；`--dry-run` 預覽 PUT |
-| `stellar-darktrace-report` | Stellar **Darktrace** 事件報表（Cases API 分頁 → 每 case alerts 篩 `event_source=darktrace`；輸出 `reports/stellar_darktrace_*.csv` / `.json`） |
-| `stellar-darktrace-monthly` | Stellar **Darktrace 月報 Word**（版型同 `report` / Cortex 月報：KPI、MITRE、Top 10、§五 高風險事件深度分析；例：`--start 2026-05-01 --end 2026-05-31`） |
+| `notify-test` | SOC 建票通知測試信（`stellar-jira` 匯出亦含；預設 Stellar 格式） |
+| `stellar-darktrace-report` | Stellar **Darktrace** 事件報表（多租戶：`--tenant`、`--product darktrace`、`--month` 或日期區間；輸出 `reports/stellar_*.csv` / `.json`） |
+| `stellar-darktrace-monthly` | Stellar **Darktrace 月報 Word**（多租戶：`--tenant`、`--product`、`--month` 或 `--start`/`--end`） |
+| `export-stellar-repo` | 匯出獨立 **stellar-jira/** 目錄（含月報模組、多租戶設定範例；不含 Cortex） |
 | `git` | 測試 VM → GitHub：`push`（整包）或 **`push-stellar`**（僅 Stellar 線）；見 `./Tools/git help` |
 | `serve` | 啟動 FastAPI（等同 `./serve_api`） |
 

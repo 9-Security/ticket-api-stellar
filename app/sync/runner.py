@@ -16,30 +16,48 @@ from app.config import JiraSettings, Settings, get_jira_settings, get_settings
 from app.cortex.client import CortexAPIError, CortexClient
 from app.cortex.source_model import CortexSource
 from app.cortex.sources import get_source_by_id, load_cortex_sources
-from app.cortex.alert_actions import enrich_incident_from_extra
+from app.cortex.alert_actions import enrich_incidents_parallel
 from app.cortex.incident_range import fetch_incidents_creation_time_range
 from app.jira.build_issue import FieldMapConfig, build_issue_fields, load_field_map
 from app.jira.request_type import resolve_request_type_value
 from app.sync.case_id import commit_case_id, peek_next_case_id
 from app.jira.client import JiraAPIError, JiraClient
+from app.notify.email import parse_email_list
+from app.notify.ticket_created import notify_ticket_created
+from app.sync.run_meta import (
+    append_truncation_error,
+    note_watermark_mod,
+    persist_aggregate_sync_meta,
+    persist_per_source_sync_meta,
+    watermark_meta_key,
+)
 from app.sync.lock import SyncLockError, sync_process_lock
-from app.sync.state import SyncState
+from app.sync.state import PENDING_JIRA_KEY, SyncState
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 BACKOFF_MS = 120_000
-MAX_PAGES = 40
 
 logger = logging.getLogger(__name__)
 
 
-def _watermark_meta_key(source_id: str) -> str:
-    return f"last_max_mod_ms:{source_id}"
-
-
-def _note_watermark_mod(watermark_mod_ms: int, modification_time_ms: int) -> int:
-    if modification_time_ms > 0:
-        return max(watermark_mod_ms, modification_time_ms)
-    return watermark_mod_ms
+def _incidents_needing_enrich(
+    incidents: list[dict[str, Any]],
+    *,
+    source_id: str,
+    state: SyncState,
+) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for inc in incidents:
+        if not isinstance(inc, dict):
+            continue
+        iid = str(inc.get("incident_id") or "").strip()
+        if not iid or state.has_incident(source_id, iid):
+            continue
+        key = state.get_jira_key(source_id, iid)
+        if key and key != PENDING_JIRA_KEY:
+            continue
+        out.append(inc)
+    return out
 
 
 async def _reconcile_pending_jira(
@@ -62,37 +80,6 @@ async def _reconcile_pending_jira(
             e,
         )
         return None
-
-
-def _persist_per_source_summary(
-    state: SyncState, source_id: str, *, dry_run: bool, skipped: int, out: dict[str, Any]
-) -> None:
-    sfx = f":{source_id}"
-    wc = out.get("would_create")
-    would_n = len(wc) if isinstance(wc, list) else 0
-    created = out.get("created")
-    created_n = len(created) if isinstance(created, list) else 0
-    state.set_meta("last_sync_finished_at" + sfx, datetime.now(timezone.utc).isoformat())
-    state.set_meta("last_sync_dry_run" + sfx, "1" if dry_run else "0")
-    state.set_meta("last_sync_fetched" + sfx, str(int(out.get("fetched") or 0)))
-    state.set_meta("last_sync_created_count" + sfx, str(created_n))
-    state.set_meta("last_sync_would_create_count" + sfx, str(would_n))
-    state.set_meta("last_sync_skipped" + sfx, str(skipped))
-    state.set_meta("last_sync_ok" + sfx, "1" if out.get("ok") else "0")
-
-
-def _persist_aggregate_summary(state: SyncState, *, dry_run: bool, skipped_total: int, out: dict[str, Any]) -> None:
-    wc = out.get("would_create")
-    would_n = len(wc) if isinstance(wc, list) else 0
-    created = out.get("created")
-    created_n = len(created) if isinstance(created, list) else 0
-    state.set_meta("last_sync_finished_at", datetime.now(timezone.utc).isoformat())
-    state.set_meta("last_sync_dry_run", "1" if dry_run else "0")
-    state.set_meta("last_sync_fetched", str(int(out.get("fetched") or 0)))
-    state.set_meta("last_sync_created_count", str(created_n))
-    state.set_meta("last_sync_would_create_count", str(would_n))
-    state.set_meta("last_sync_skipped", str(skipped_total))
-    state.set_meta("last_sync_ok", "1" if out.get("ok") else "0")
 
 
 async def _apply_incidents_to_jira(
@@ -127,6 +114,21 @@ async def _apply_incidents_to_jira(
         except JiraAPIError:
             request_type_value = None
 
+    enrich_failures = 0
+    enriched_by_id: dict[str, dict[str, Any]] = {}
+    if cortex_client is not None and (
+        settings.sync_fetch_alert_actions or settings.sync_fetch_event_name
+    ):
+        need_enrich = _incidents_needing_enrich(incidents, source_id=source_id, state=state)
+        enriched_by_id, enrich_failures = await enrich_incidents_parallel(
+            cortex_client,
+            need_enrich,
+            alerts_limit=settings.sync_alert_actions_limit,
+            include_actions=settings.sync_fetch_alert_actions,
+            include_event_name=settings.sync_fetch_event_name,
+            concurrency=settings.sync_enrich_concurrency,
+        )
+
     for inc in incidents:
         if not isinstance(inc, dict):
             continue
@@ -143,28 +145,18 @@ async def _apply_incidents_to_jira(
             claim = state.try_claim(source_id, iid)
             if claim == "synced":
                 skipped += 1
-                watermark_mod_ms = _note_watermark_mod(watermark_mod_ms, mid)
+                watermark_mod_ms = note_watermark_mod(watermark_mod_ms, mid)
                 continue
             if claim == "pending" and jira is not None:
                 recovered = await _reconcile_pending_jira(jira, jira_s, source_id=source_id, incident_id=iid)
                 if recovered:
                     state.record(source_id, iid, recovered)
                     skipped += 1
-                    watermark_mod_ms = _note_watermark_mod(watermark_mod_ms, mid)
+                    watermark_mod_ms = note_watermark_mod(watermark_mod_ms, mid)
                     continue
 
         try:
-            work_inc = inc
-            if cortex_client is not None and (
-                settings.sync_fetch_alert_actions or settings.sync_fetch_event_name
-            ):
-                work_inc = await enrich_incident_from_extra(
-                    cortex_client,
-                    inc,
-                    alerts_limit=settings.sync_alert_actions_limit,
-                    include_actions=settings.sync_fetch_alert_actions,
-                    include_event_name=settings.sync_fetch_event_name,
-                )
+            work_inc = enriched_by_id.get(iid, inc)
             if dry_run:
                 dry_preview_seq += 1
                 case_id = peek_next_case_id(
@@ -218,10 +210,30 @@ async def _apply_incidents_to_jira(
                 timezone_name=settings.sync_case_id_timezone,
             )
             state.record(source_id, iid, key)
-            created.append(
-                {"source_id": source_id, "incident_id": iid, "case_id": case_id, "jira_key": key}
+            created_row: dict[str, Any] = {
+                "source_id": source_id,
+                "incident_id": iid,
+                "case_id": case_id,
+                "jira_key": key,
+            }
+            notify_status = await notify_ticket_created(
+                jira_key=key,
+                case_id=case_id,
+                summary=str(fields.get("summary") or ""),
+                customer_code=source.customer_code,
+                source_id=source_id,
+                external_id=iid,
+                severity=str(work_inc.get("severity") or ""),
+                event_name=str(work_inc.get("event_name") or ""),
+                platform="cortex",
+                extra_recipients=parse_email_list(source.notify_emails),
+                jira_base_url=str(jira_s.jira_base_url) if jira_s.jira_base_url else None,
+                cortex_incident=work_inc,
             )
-            watermark_mod_ms = _note_watermark_mod(watermark_mod_ms, mid)
+            if notify_status:
+                created_row["notify"] = notify_status
+            created.append(created_row)
+            watermark_mod_ms = note_watermark_mod(watermark_mod_ms, mid)
         except (JiraAPIError, ValueError) as e:
             if not dry_run:
                 state.release_claim(source_id, iid)
@@ -239,7 +251,7 @@ async def _apply_incidents_to_jira(
                 errors.append({"source_id": source_id, "incident_id": iid, "error": str(e)})
 
     if watermark_mod_ms > 0 and not dry_run and update_watermark:
-        state.set_meta(_watermark_meta_key(source_id), str(watermark_mod_ms))
+        state.set_meta(watermark_meta_key(source_id), str(watermark_mod_ms))
 
     out: dict[str, Any] = {
         "ok": not errors,
@@ -249,11 +261,12 @@ async def _apply_incidents_to_jira(
         "fetched": len(incidents),
         "created": created,
         "skipped_already_synced": skipped,
+        "enrich_failures": enrich_failures,
         "errors": errors,
     }
     if dry_run:
         out["would_create"] = would_create
-    _persist_per_source_summary(state, source_id, dry_run=dry_run, skipped=skipped, out=out)
+    persist_per_source_sync_meta(state, source_id, dry_run=dry_run, skipped=skipped, out=out)
     return out
 
 
@@ -269,7 +282,7 @@ async def _sync_one_source(
 ) -> dict[str, Any]:
     sid = source.source_id
     now_ms = int(time.time() * 1000)
-    raw_watermark = state.get_meta(_watermark_meta_key(sid))
+    raw_watermark = state.get_meta(watermark_meta_key(sid))
     if raw_watermark:
         start_ms = int(raw_watermark) - BACKOFF_MS
     else:
@@ -278,10 +291,11 @@ async def _sync_one_source(
     incidents: list[dict[str, Any]] = []
     search_from = 0
     page = settings.sync_page_size
+    max_pages = settings.sync_max_pages
     truncated = False
 
     async with CortexClient(source, timeout_seconds=source.effective_timeout_seconds(settings)) as client:
-        for page_idx in range(MAX_PAGES):
+        for page_idx in range(max_pages):
             try:
                 data = await client.get_incidents(
                     modification_time_from_ms=start_ms,
@@ -304,7 +318,7 @@ async def _sync_one_source(
                         {"source_id": sid, "scope": "cortex", "detail": str(e), "http_status": e.status_code}
                     ],
                 }
-                _persist_per_source_summary(state, sid, dry_run=dry_run, skipped=0, out=out_err)
+                persist_per_source_sync_meta(state, sid, dry_run=dry_run, skipped=0, out=out_err)
                 return out_err
 
             reply = data.get("reply") if isinstance(data.get("reply"), dict) else {}
@@ -320,14 +334,14 @@ async def _sync_one_source(
                 break
             if len(batch) < page:
                 break
-            if page_idx == MAX_PAGES - 1:
+            if page_idx == max_pages - 1:
                 more = isinstance(total, int) and search_from < total
                 if more or len(batch) >= page:
                     truncated = True
                     logger.warning(
-                        "source_id=%s hit MAX_PAGES=%s (page_size=%s); incident fetch may be incomplete",
+                        "source_id=%s hit max_pages=%s (page_size=%s); incident fetch may be incomplete",
                         sid,
-                        MAX_PAGES,
+                        max_pages,
                         page,
                     )
 
@@ -345,14 +359,12 @@ async def _sync_one_source(
             cortex_client=client,
         )
     if truncated:
-        out["truncated"] = True
-        out["ok"] = False
-        out.setdefault("errors", []).append(
-            {
-                "source_id": sid,
-                "scope": "cortex",
-                "error": f"fetch truncated at {MAX_PAGES} pages; increase SYNC_PAGE_SIZE or run again",
-            }
+        append_truncation_error(
+            out,
+            source_id=sid,
+            scope="cortex",
+            max_pages=max_pages,
+            page_size_env_hint="SYNC_PAGE_SIZE",
         )
     return out
 
@@ -422,7 +434,7 @@ async def _run_cortex_to_jira_sync_locked(*, dry_run: bool = False) -> dict[str,
         merged["watermark_start_ms"] = None
     if dry_run:
         merged["would_create"] = all_would
-    _persist_aggregate_summary(state, dry_run=dry_run, skipped_total=total_skipped, out=merged)
+    persist_aggregate_sync_meta(state, dry_run=dry_run, skipped_total=total_skipped, out=merged)
     return merged
 
 
@@ -526,7 +538,7 @@ async def _run_cortex_to_jira_sync_creation_range_locked(
                         {"source_id": sid, "scope": "cortex", "detail": str(e), "http_status": e.status_code}
                     ],
                 }
-                _persist_per_source_summary(state, sid, dry_run=dry_run, skipped=0, out=out_err)
+                persist_per_source_sync_meta(state, sid, dry_run=dry_run, skipped=0, out=out_err)
                 per.append(out_err)
                 continue
 
@@ -577,7 +589,7 @@ async def _run_cortex_to_jira_sync_creation_range_locked(
         merged["watermark_start_ms"] = None
     if dry_run:
         merged["would_create"] = all_would
-    _persist_aggregate_summary(state, dry_run=dry_run, skipped_total=total_skipped, out=merged)
+    persist_aggregate_sync_meta(state, dry_run=dry_run, skipped_total=total_skipped, out=merged)
     return merged
 
 

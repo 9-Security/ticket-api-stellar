@@ -35,6 +35,7 @@ app/
 ├── cortex/                 # XDR 連線、多來源載入、incident 查詢共用邏輯
 ├── jira/                   # Jira REST、ADF、建票欄位組裝
 ├── sync/                   # SQLite 狀態、runner、status 讀取
+├── notify/                 # SOC 郵件通知（建票後 SMTP）
 ├── automation/             # 常駐輪詢服務層（訊號、日誌、間隔睡眠）
 ├── stellar/                # Stellar Cyber API（JWT、Cases；與 cortex 無共用設定）
 └── report/                 # 月報共用（`logo.py` 底圖 PNG、`mitre_summary.py`：MITRE 戰術表彙總）
@@ -56,11 +57,14 @@ docs/
 
 - **`Settings`**：Cortex（單租戶或檔案證）、sync 相關、`get_settings()` 使用 **`@lru_cache`**。
 - **`JiraSettings`**：僅 Jira，供僅需 Jira 的腳本使用。
+- **`NotifySettings`**：**`SOC_NOTIFY_*`**、**`RESEND_API_KEY`**、**`SMTP_*`**；有 API key 時預設走 Resend HTTP API。
 - 修改會影響啟動時載入的欄位時，記得在測試或長駐行程中 **`get_settings.cache_clear()`**（專案內 runner／腳本已於進入點呼叫；單元測試若自行 cache 亦需清除）。
 
 **多租戶**：`sources_file_nonempty` + `load_cortex_sources` 定義於 `app/cortex/sources.py`；驗證邏輯在 `Settings` 的 **`model_validator`**。
 
-**Stellar Cyber（平行線）**：`app/stellar/client.py`（含 `add_case_comment`、`list_all_cases`）；`app/stellar/jira_draft.py`（入站）；`app/stellar/writeback.py` + `app/stellar/resolution_tag.py`（Jira→Stellar：assignee、status、severity、resolution tag、comments）；`app/stellar/darktrace_report.py`（Cases API 彙整 Darktrace alerts）；`app/report/monthly_docx.py` + `app/report/stellar_darktrace_summary.py` + `app/report/stellar_darktrace_charts.py`（月報 Word／Model Alert 統計圖，供 `scripts/generate_stellar_darktrace_monthly_report.py`）。**地端直連 Darktrace** 另見獨立專案 **`darktrace-report/`**（不依賴 Stellar／ticket-api 雲端連線）。`POST /v1/webhooks/jira-stellar`。入站：`app/stellar_sync/runner.py`。狀態庫 **`data/stellar_sync_state.sqlite`**（含 comment 去重 meta）。不讀取 `CORTEX_*`。
+**Stellar Cyber（平行線）**：`app/stellar/client.py`（含 `add_case_comment`、`list_all_cases`）；`app/stellar/jira_draft.py`（入站）；`app/stellar/writeback.py` + `app/stellar/resolution_tag.py`（Jira→Stellar：assignee、status、severity、resolution tag、comments）；`app/stellar/darktrace_report.py`（Cases API 彙整 Darktrace alerts）；`app/stellar/tenants.py` + `config/stellar_tenants.example.json`（**多租戶月報／事件匯出**：`--tenant`、`--product`、`--month`）；`app/stellar/report_runner.py`；`app/report/monthly_docx.py` + `app/report/stellar_darktrace_summary.py` + `app/report/stellar_darktrace_charts.py`（月報 Word）。**地端直連 Darktrace** 另見獨立專案 **`darktrace-report/`**。`POST /v1/webhooks/jira-stellar`。入站：`app/stellar_sync/runner.py`。狀態庫 **`data/stellar_sync_state.sqlite`**。不讀取 `CORTEX_*`。
+
+**獨立 Git 專案（Stellar 線）**：`./Tools/run export-stellar-repo` → **`stellar-jira/`**（由 `deploy/export_stellar_tree.sh` 產生；含 Stellar 專用 `app/config.py` 模板於 `deploy/stellar_jira/config.py`）。修改 `app/stellar*` 後請重新匯出再於該 repo 提交。`stellar-jira/` 已列入根目錄 `.gitignore`（不與 monorepo 雙份追蹤）。
 
 ---
 
@@ -76,7 +80,7 @@ docs/
 | `app/cortex/incident_range.py` | 依建立日區間分頁拉取（API 與 CLI 共用） |
 | `app/cortex/issue_case_range.py` | 月報：`issue/search`／`case/search` 計數與分頁拉清單 |
 | `app/report/mitre_summary.py` | MITRE 彙總（`名稱 [TA0007] · T1059.001`）；§三 Top 10 Incidents |
-| `app/cortex/alert_actions.py` | **`get_incident_extra_data`** 一次 enrich：**`event_name`**（第一個 alert `name` → Jira 告警名稱）、**`alert_actions`** |
+| `alert_actions.py` | **`get_incident_extra_data`** enrich：**`enrich_incidents_parallel`**（**`SYNC_ENRICH_CONCURRENCY`**）、**`event_name`**、**`alert_actions`**、**`primary_alert_*`**（SOC Cortex 郵件用） |
 
 **新增 API 行為**：優先擴充 `CortexClient` 方法並在 router 或 runner 呼叫；避免在 router 內直接拼 httpx。
 
@@ -88,7 +92,7 @@ docs/
 
 | 檔案 | 職責 |
 |------|------|
-| `app/jira/client.py` | 建立 Issue；JQL 查詢（`search_issues`，供月報 MTTR 等） |
+| `app/jira/client.py` | 建立 Issue；JQL 查詢；重用 **`httpx.AsyncClient`**；**`find_issue_key_for_cortex_incident`** / **`find_issue_key_for_stellar_case`**（pending 恢復）；assignee 僅精確 email 匹配 |
 | `app/jira/adf.py` | 描述欄位 ADF 轉換 |
 | `app/jira/build_issue.py` | **`FieldMapConfig`**（option、`_jira_plain_string_value`、`_jira_multiline_from_list`（`hosts`/`users`→textarea）、datetime）、**`build_issue_fields`** |
 
@@ -102,18 +106,29 @@ docs/
 |------|------|
 | `state.py` | SQLite：`incident_jira` 複合主鍵 **`(source_id, incident_id)`**、meta、`try_claim`／**`__pending__`**、`init(legacy_source_id=...)` 遷移 |
 | `lock.py` | **`sync_process_lock`**：fcntl 檔案鎖（`<SYNC_STATE_DB>.lock`） |
-| `runner.py` | **`run_cortex_to_jira_sync`**：對 `load_cortex_sources` 逐來源 **`_sync_one_source`**、浮水印僅在成功／已同步時推進、達 **`MAX_PAGES`** 時 **`truncated`**；**`run_cortex_to_jira_sync_creation_range`** 共用 **`_apply_incidents_to_jira`** |
-| `case_id.py` | **`peek_next_case_id`**（建票前）、**`commit_case_id`**（Jira 成功後才遞增序號） |
+| `run_meta.py` | 浮水印／`last_sync_*` meta 寫入、**`append_truncation_error`**（Cortex / Stellar runner 共用） |
+| `runner.py` | **`run_cortex_to_jira_sync`**：對 `load_cortex_sources` 逐來源 **`_sync_one_source`**、浮水印僅在成功／已同步時推進、達 **`SYNC_MAX_PAGES`** 時 **`truncated`**；**`enrich_incidents_parallel`** 預取 enrich；**`run_cortex_to_jira_sync_creation_range`** 共用 **`_apply_incidents_to_jira`** |
+| `case_id.py` | **`peek_next_case_id`** / **`commit_case_id`**：`XSOC-{客戶}-{yymmdd}-{001…}`，每日每客戶從 001 遞增 |
 | `status.py` | **`build_cortex_jira_sync_status`**：讀 meta 組 HTTP 回應 |
 
 修改浮水印或 meta 鍵名時，需同步 **`status.py`** 與任何依賴舊鍵名的外部監控。
+
+## 6.1 通知（`app/notify/`）
+
+| 檔案 | 職責 |
+|------|------|
+| `email.py` | SMTP 寄信（stdlib）、`parse_email_list`；有 `RESEND_API_KEY` 時改走 API |
+| `resend_api.py` | Resend HTTP API（`httpx`） |
+| `ticket_created.py` | **`notify_ticket_created`**：Cortex 主旨預設 `<JJNET XMDR告警> 風險等級：[{severity}] [{customer_code}] 資安事件 [{event_name}]`；Cortex 內文 XMDR 模板（**案件編號**、告警名稱、XDR結果、偵測時間、檔案路徑、主機資訊；事件描述／建議處置作為留空）；Stellar 六欄位 |
+
+由 **`app/sync/runner.py`** 與 **`app/stellar_sync/runner.py`** 在 `jira.create_issue` 成功後呼叫；**`--dry-run` 不寄信**。寄信失敗僅記錄 warning，不影響建票。
 
 ---
 
 ## 7. HTTP API（`app/routers/`）
 
-- **`cortex.py`**：`resolve_cortex_client` 依 **`source_id` query** 選擇 `CortexSource`；日期區間邏輯委派 `incident_range`。
-- **`auth.py`** / **`sync.py`** / **`cortex.py`**：若設 **`SYNC_API_TOKEN`**，以 **`require_api_token`**（`secrets.compare_digest`）檢查 **`X-Sync-Token`**；Cortex 日期區間查詢與同步端點一致。
+- **`cortex.py`**：`resolve_cortex_client` 為 async yield dependency（請求結束 **`aclose()`**）；Cortex API 502 回傳經 **`app/http/upstream_errors.py`** 脫敏；依 **`source_id` query** 選擇 `CortexSource`；進入點 **`_fresh_settings()`** 重載 `.env`。
+- **`auth.py`** / **`sync.py`** / **`cortex.py`**：若設 **`SYNC_API_TOKEN`**，以 **`require_api_token`**（`secrets.compare_digest`）檢查 **`X-Sync-Token`**；Cortex 日期區間查詢與同步端點一致。Webhook 的 **`SYNC_API_TOKEN`** 後備亦經 **`get_settings().sync_api_token`**（與 sync 路由一致）。
 
 新增 router：在 **`app/main.py`** `include_router`，並保持 prefix 版本化（現為 **`/v1/...`**）。
 
@@ -127,10 +142,11 @@ docs/
 
 ---
 
-## 9. 本地驗證（本 repo 未附 pytest）
+## 9. 本地驗證
 
 | 指令 | 用途 |
 |------|------|
+| `PYTHONPATH=. .venv/bin/python -m unittest discover -s tests` | 單元測試（auth、SyncState、Jira helper、Cortex dependency） |
 | `./Tools/run compile-check` | `compileall` 掃 `app` + `scripts` |
 | `./Tools/run connections` | Cortex / Jira 連線 |
 | `./Tools/run sync-dry-run` | 整輪同步 dry-run |

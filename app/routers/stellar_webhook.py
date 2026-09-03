@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import secrets
 from typing import Any
 
@@ -54,7 +53,7 @@ def require_stellar_webhook_token(
 ) -> None:
     get_stellar_settings.cache_clear()
     st = get_stellar_settings()
-    sync_token = (os.environ.get("SYNC_API_TOKEN") or "").strip()
+    sync_token = (st.sync_api_token or "").strip()
     token = (st.stellar_webhook_token or "").strip() or sync_token
     if not token:
         return

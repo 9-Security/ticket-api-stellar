@@ -86,41 +86,23 @@ def _observable_lines(obs_payload: Any, *, limit: int = 8) -> list[str]:
     return lines[:limit]
 
 
-def build_jira_issue_fields(
-    *,
-    project_key: str,
-    issue_type_id: str,
-    severity_field_id: str = "customfield_10057",
-    status_field_id: str = "customfield_10061",
-    alert_name_field_id: str = "customfield_10122",
-    resolution_tag_field_id: str | None = "customfield_10201",
-    case_id_jira_field: str = "customfield_10060",
-    summary_template: str = "[{severity}][{event_name}][{customer_code}]",
-    customer_code: str,
-    middleware_case_id: str | None = None,
+def stellar_case_detail_lines(
     case: dict[str, Any],
     bundle: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    """Create-issue fields for Stellar → Jira (same 案件編號 / summary 慣例 as Cortex line)."""
+    *,
+    middleware_case_id: str | None = None,
+    customer_code: str = "",
+) -> list[str]:
+    """Plain-text lines describing a Stellar case (Jira description + SOC email body)."""
     bundle = bundle or {}
     severity = str(case.get("severity") or "Medium")
     severity_option = _severity_to_jira_option(severity)
     stellar_case_id = str(case.get("_id") or bundle.get("case_id") or "")
     ticket_id = case.get("ticket_id")
     status = case.get("status")
-    status_option = _stellar_status_to_jira_option(str(status or ""))
     case_name = str(case.get("name") or "Stellar Case").strip()
     cc = customer_code.strip().upper()
     alert_names = _alert_names(bundle.get("alerts"))
-    event_name = case_name[:80]
-
-    fm = {
-        "severity": severity_option,
-        "event_name": event_name,
-        "customer_code": cc,
-        "客戶代號": cc,
-    }
-    summary = summary_template.format_map(fm)[:254]
 
     lines = [
         "Detection Source: Stellar Cyber",
@@ -150,6 +132,49 @@ def build_jira_issue_fields(
             tactics = inner.get("tactics")
             if isinstance(tactics, list) and tactics:
                 lines.append("MITRE Tactics: " + ", ".join(str(t) for t in tactics[:12]))
+    return lines
+
+
+def build_jira_issue_fields(
+    *,
+    project_key: str,
+    issue_type_id: str,
+    severity_field_id: str = "customfield_10057",
+    status_field_id: str = "customfield_10061",
+    alert_name_field_id: str = "customfield_10122",
+    resolution_tag_field_id: str | None = "customfield_10201",
+    case_id_jira_field: str = "customfield_10060",
+    summary_template: str = "[{severity}][{event_name}][{customer_code}]",
+    customer_code: str,
+    middleware_case_id: str | None = None,
+    case: dict[str, Any],
+    bundle: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Create-issue fields for Stellar → Jira (same 案件編號 / summary 慣例 as Cortex line)."""
+    bundle = bundle or {}
+    severity = str(case.get("severity") or "Medium")
+    severity_option = _severity_to_jira_option(severity)
+    stellar_case_id = str(case.get("_id") or bundle.get("case_id") or "")
+    status = case.get("status")
+    status_option = _stellar_status_to_jira_option(str(status or ""))
+    case_name = str(case.get("name") or "Stellar Case").strip()
+    cc = customer_code.strip().upper()
+    event_name = case_name[:80]
+
+    fm = {
+        "severity": severity_option,
+        "event_name": event_name,
+        "customer_code": cc,
+        "客戶代號": cc,
+    }
+    summary = summary_template.format_map(fm)[:254]
+
+    lines = stellar_case_detail_lines(
+        case,
+        bundle,
+        middleware_case_id=middleware_case_id,
+        customer_code=cc,
+    )
 
     description_adf = plain_text_to_adf("\n".join(lines))
     fields: dict[str, Any] = {

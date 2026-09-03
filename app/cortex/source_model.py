@@ -20,13 +20,17 @@ class CortexSource(BaseModel):
         ...,
         min_length=2,
         max_length=16,
-        description="Client code in middleware case ID (e.g. JJ → XSOC-JJ-2026-05-21-0001)",
+        description="Client code in middleware case ID (e.g. JJ → XSOC-JJ-260623-001)",
     )
     base_url: AnyHttpUrl
     api_key_id: str = Field(..., min_length=1)
     api_key: str = Field(..., min_length=1)
     auth_type: CortexAuthType = CortexAuthType.standard
     timeout_seconds: float | None = Field(default=None, ge=1.0, le=600.0)
+    notify_emails: str | None = Field(
+        default=None,
+        description="Optional extra SOC notify recipients for this tenant (comma-separated); merged with SOC_NOTIFY_TO",
+    )
 
     @field_validator("customer_code")
     @classmethod
@@ -34,7 +38,7 @@ class CortexSource(BaseModel):
         s = v.strip().upper()
         if not _CUSTOMER_CODE_RE.fullmatch(s):
             raise ValueError(
-                "customer_code must be 2–16 alphanumeric characters (e.g. JJ for XSOC-JJ-2026-05-21-0001)"
+                "customer_code must be 2–16 alphanumeric characters (e.g. JJ for XSOC-JJ-260623-001)"
             )
         return s
 

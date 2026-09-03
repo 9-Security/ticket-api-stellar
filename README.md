@@ -24,5 +24,6 @@ SOC 中介層：**Cortex XDR** → Jira **XSOC**；平行線 **Stellar Cyber** �
 | `./Tools/run verify-e2e` | 連線 + 欄位對照（非阻斷）+ 同步 dry-run |
 | `sudo ./Tools/run install-host --with-systemd --with-watchdog` | 新 VM：依 `docs/MAINTENANCE.md` **§3.1** 一鍵安裝 |
 | `./serve_api` | 啟動 HTTP API（預設 `0.0.0.0:8000`） |
+| `./Tools/run export-stellar-repo` | 匯出獨立 **Stellar→Jira** 專案到 `stellar-jira/`（可另開 Git repo） |
 
 詳見 **`docs/MAINTENANCE.md`** 與 **`Tools/README.md`**。

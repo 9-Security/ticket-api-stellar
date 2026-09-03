@@ -10,6 +10,7 @@ import time
 from typing import Any
 
 from app.config import get_stellar_settings
+from app.stellar.http_errors import inbound_stellar_unreachable
 from app.stellar_sync.runner import run_stellar_to_jira_sync
 from app.stellar_sync.writeback_runner import run_jira_to_stellar_writeback_cycle
 
@@ -27,10 +28,11 @@ def _log_sync_errors(errors: Any) -> None:
             continue
         msg = raw.get("error") or raw.get("detail") or raw.get("scope") or "unknown"
         logger.warning(
-            "stellar sync error source_id=%s case_id=%s http_status=%s: %s",
+            "stellar sync error source_id=%s case_id=%s http_status=%s error_type=%s: %s",
             raw.get("source_id"),
             raw.get("case_id"),
             raw.get("http_status"),
+            raw.get("error_type"),
             msg,
         )
         body = raw.get("body")
@@ -130,31 +132,37 @@ async def run_stellar_automation_service(*, interval_seconds: int | None, dry_ru
             _log_sync_errors(out.get("errors"))
 
         if writeback_on:
-            try:
-                wb: dict[str, Any] = await run_jira_to_stellar_writeback_cycle(dry_run=dry_run)
-            except Exception:
-                logger.exception("stellar jira writeback cycle failed")
-                exit_code = 1
-                wb = {"ok": False, "errors": [{"scope": "writeback", "error": "unexpected"}]}
-            if not wb.get("ok"):
-                exit_code = 1
-            wb_err = len(wb.get("errors") or [])
-            logger.info(
-                "stellar writeback done ok=%s total=%s updated=%s skipped=%s errors=%s",
-                wb.get("ok"),
-                wb.get("total"),
-                wb.get("updated"),
-                wb.get("skipped"),
-                wb_err,
-            )
-            for raw in wb.get("errors") or []:
-                if isinstance(raw, dict):
-                    logger.warning(
-                        "stellar writeback error jira_key=%s case_id=%s: %s",
-                        raw.get("jira_key"),
-                        raw.get("case_id"),
-                        raw.get("error"),
-                    )
+            if inbound_stellar_unreachable(out):
+                logger.warning(
+                    "stellar writeback skipped: inbound Stellar poll failed (error_type=%s)",
+                    out.get("error_type"),
+                )
+            else:
+                try:
+                    wb: dict[str, Any] = await run_jira_to_stellar_writeback_cycle(dry_run=dry_run)
+                except Exception:
+                    logger.exception("stellar jira writeback cycle failed")
+                    exit_code = 1
+                    wb = {"ok": False, "errors": [{"scope": "writeback", "error": "unexpected"}]}
+                if not wb.get("ok"):
+                    exit_code = 1
+                wb_err = len(wb.get("errors") or [])
+                logger.info(
+                    "stellar writeback done ok=%s total=%s updated=%s skipped=%s errors=%s",
+                    wb.get("ok"),
+                    wb.get("total"),
+                    wb.get("updated"),
+                    wb.get("skipped"),
+                    wb_err,
+                )
+                for raw in wb.get("errors") or []:
+                    if isinstance(raw, dict):
+                        logger.warning(
+                            "stellar writeback error jira_key=%s case_id=%s: %s",
+                            raw.get("jira_key"),
+                            raw.get("case_id"),
+                            raw.get("error"),
+                        )
 
         if interval_seconds is None or interval_seconds <= 0:
             break

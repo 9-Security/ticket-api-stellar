@@ -4,53 +4,54 @@ from __future__ import annotations
 
 import logging
 import time
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from app.config import StellarSettings, get_jira_settings, get_stellar_settings
 from app.jira.client import JiraAPIError, JiraClient
+from app.notify.ticket_created import notify_ticket_created
 from app.stellar.client import StellarAPIError, StellarClient
+from app.stellar.http_errors import inbound_stellar_unreachable, stellar_error_dict
 from app.stellar.jira_draft import build_jira_issue_fields
 from app.stellar.jira_assignee_update import apply_stellar_assignee_to_jira
 from app.stellar.jira_status_update import apply_stellar_status_to_jira
 from app.stellar.tenant_code import customer_code_from_case
 from app.sync.case_id import commit_case_id, peek_next_case_id
 from app.sync.lock import SyncLockError, sync_process_lock
+from app.sync.run_meta import (
+    append_truncation_error,
+    note_watermark_mod,
+    persist_per_source_sync_meta,
+    watermark_meta_key,
+)
 from app.sync.state import SyncState
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 BACKOFF_MS = 120_000
-MAX_PAGES = 40
 
 logger = logging.getLogger(__name__)
 
 
-def _watermark_meta_key(source_id: str) -> str:
-    return f"last_max_mod_ms:{source_id}"
-
-
-def _note_watermark_mod(watermark_mod_ms: int, modified_at_ms: int) -> int:
-    if modified_at_ms > 0:
-        return max(watermark_mod_ms, modified_at_ms)
-    return watermark_mod_ms
-
-
-def _persist_sync_summary(
-    state: SyncState, source_id: str, *, dry_run: bool, skipped: int, out: dict[str, Any]
-) -> None:
-    sfx = f":{source_id}"
-    wc = out.get("would_create")
-    would_n = len(wc) if isinstance(wc, list) else 0
-    created = out.get("created")
-    created_n = len(created) if isinstance(created, list) else 0
-    state.set_meta("last_sync_finished_at" + sfx, datetime.now(timezone.utc).isoformat())
-    state.set_meta("last_sync_dry_run" + sfx, "1" if dry_run else "0")
-    state.set_meta("last_sync_fetched" + sfx, str(int(out.get("fetched") or 0)))
-    state.set_meta("last_sync_created_count" + sfx, str(created_n))
-    state.set_meta("last_sync_would_create_count" + sfx, str(would_n))
-    state.set_meta("last_sync_skipped" + sfx, str(skipped))
-    state.set_meta("last_sync_ok" + sfx, "1" if out.get("ok") else "0")
+async def _reconcile_pending_jira(
+    jira: JiraClient,
+    st: StellarSettings,
+    *,
+    source_id: str,
+    case_id: str,
+) -> str | None:
+    project = str(st.stellar_jira_project_key or "").strip()
+    if not project:
+        return None
+    try:
+        return await jira.find_issue_key_for_stellar_case(project, case_id)
+    except JiraAPIError as e:
+        logger.warning(
+            "reconcile pending failed source_id=%s case_id=%s: %s",
+            source_id,
+            case_id,
+            e,
+        )
+        return None
 
 
 def _validate_stellar_jira_config(st: StellarSettings) -> None:
@@ -105,12 +106,12 @@ async def _apply_cases_to_jira(
         if dry_run:
             if state.has_incident(source_id, cid):
                 skipped += 1
-                watermark_mod_ms = _note_watermark_mod(watermark_mod_ms, mid)
+                watermark_mod_ms = note_watermark_mod(watermark_mod_ms, mid)
                 continue
         else:
             claim = state.try_claim(source_id, cid)
             if claim == "synced":
-                watermark_mod_ms = _note_watermark_mod(watermark_mod_ms, mid)
+                watermark_mod_ms = note_watermark_mod(watermark_mod_ms, mid)
                 jkey = state.get_jira_key(source_id, cid) if jira is not None else None
                 if jira is not None and jkey:
                     if st.stellar_sync_stellar_to_jira_status and str(case.get("status") or "").strip():
@@ -204,9 +205,15 @@ async def _apply_cases_to_jira(
                             )
                 skipped += 1
                 continue
-            if claim == "pending":
-                skipped += 1
-                continue
+            if claim == "pending" and jira is not None:
+                recovered = await _reconcile_pending_jira(
+                    jira, st, source_id=source_id, case_id=cid
+                )
+                if recovered:
+                    state.record(source_id, cid, recovered)
+                    skipped += 1
+                    watermark_mod_ms = note_watermark_mod(watermark_mod_ms, mid)
+                    continue
 
         try:
             customer_code = customer_code_from_case(case, default=st.stellar_default_customer_code)
@@ -272,15 +279,31 @@ async def _apply_cases_to_jira(
                 timezone_name=st.stellar_case_id_timezone,
             )
             state.record(source_id, cid, key)
-            created.append(
-                {
-                    "source_id": source_id,
-                    "case_id": cid,
-                    "middleware_case_id": middleware_case_id,
-                    "jira_key": key,
-                }
+            jira_s = get_jira_settings()
+            created_row: dict[str, Any] = {
+                "source_id": source_id,
+                "case_id": cid,
+                "middleware_case_id": middleware_case_id,
+                "jira_key": key,
+            }
+            notify_status = await notify_ticket_created(
+                jira_key=key,
+                case_id=middleware_case_id,
+                summary=str(fields.get("summary") or ""),
+                customer_code=customer_code,
+                source_id=source_id,
+                external_id=cid,
+                severity=str(case.get("severity") or ""),
+                event_name=str(case.get("name") or ""),
+                platform="stellar",
+                jira_base_url=str(jira_s.jira_base_url) if jira_s.jira_base_url else None,
+                stellar_case=case,
+                stellar_bundle=bundle,
             )
-            watermark_mod_ms = _note_watermark_mod(watermark_mod_ms, mid)
+            if notify_status:
+                created_row["notify"] = notify_status
+            created.append(created_row)
+            watermark_mod_ms = note_watermark_mod(watermark_mod_ms, mid)
         except (JiraAPIError, StellarAPIError, ValueError) as e:
             if not dry_run:
                 state.release_claim(source_id, cid)
@@ -291,7 +314,7 @@ async def _apply_cases_to_jira(
             errors.append(extra)
 
     if watermark_mod_ms > 0 and not dry_run and update_watermark:
-        state.set_meta(_watermark_meta_key(source_id), str(watermark_mod_ms))
+        state.set_meta(watermark_meta_key(source_id), str(watermark_mod_ms))
 
     out: dict[str, Any] = {
         "ok": not errors,
@@ -307,7 +330,7 @@ async def _apply_cases_to_jira(
     }
     if dry_run:
         out["would_create"] = would_create
-    _persist_sync_summary(state, source_id, dry_run=dry_run, skipped=skipped, out=out)
+    persist_per_source_sync_meta(state, source_id, dry_run=dry_run, skipped=skipped, out=out)
     return out
 
 
@@ -323,13 +346,14 @@ async def _run_stellar_to_jira_sync_locked(*, dry_run: bool = False) -> dict[str
     state.init(legacy_source_id=source_id)
 
     now_ms = int(time.time() * 1000)
-    raw_watermark = state.get_meta(_watermark_meta_key(source_id))
+    raw_watermark = state.get_meta(watermark_meta_key(source_id))
     if raw_watermark:
         start_ms = int(raw_watermark) - BACKOFF_MS
     else:
         start_ms = now_ms - st.stellar_sync_lookback_minutes * 60 * 1000
 
     jira: JiraClient | None = None if dry_run else JiraClient(get_jira_settings())
+    max_pages = st.stellar_sync_max_pages
     truncated = False
 
     async with StellarClient(
@@ -338,28 +362,31 @@ async def _run_stellar_to_jira_sync_locked(*, dry_run: bool = False) -> dict[str
         timeout_seconds=st.stellar_timeout_seconds,
         verify_tls=st.stellar_tls_verify,
         tenant_id=st.stellar_tenant_id,
+        http_max_retries=st.stellar_http_max_retries,
     ) as client:
         try:
             cases, truncated = await client.fetch_cases_modified_since(
                 start_ms,
                 page_size=st.stellar_sync_page_size,
-                max_pages=MAX_PAGES,
+                max_pages=max_pages,
             )
         except StellarAPIError as e:
+            err_entry = stellar_error_dict(e, source_id=source_id)
             out_err: dict[str, Any] = {
                 "ok": False,
                 "source_id": source_id,
                 "error": "stellar",
                 "detail": str(e),
                 "http_status": e.status_code,
+                "error_type": e.error_type,
                 "dry_run": dry_run,
                 "watermark_start_ms": start_ms,
                 "fetched": 0,
                 "created": [],
                 "skipped_already_synced": 0,
-                "errors": [{"source_id": source_id, "scope": "stellar", "detail": str(e)}],
+                "errors": [err_entry],
             }
-            _persist_sync_summary(state, source_id, dry_run=dry_run, skipped=0, out=out_err)
+            persist_per_source_sync_meta(state, source_id, dry_run=dry_run, skipped=0, out=out_err)
             return out_err
 
         out = await _apply_cases_to_jira(
@@ -375,14 +402,12 @@ async def _run_stellar_to_jira_sync_locked(*, dry_run: bool = False) -> dict[str
         )
 
     if truncated:
-        out["truncated"] = True
-        out["ok"] = False
-        out.setdefault("errors", []).append(
-            {
-                "source_id": source_id,
-                "scope": "stellar",
-                "error": f"fetch truncated at {MAX_PAGES} pages; increase STELLAR_SYNC_PAGE_SIZE or run again",
-            }
+        append_truncation_error(
+            out,
+            source_id=source_id,
+            scope="stellar",
+            max_pages=max_pages,
+            page_size_env_hint="STELLAR_SYNC_PAGE_SIZE",
         )
     return out
 

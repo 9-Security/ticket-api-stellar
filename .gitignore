@@ -13,5 +13,7 @@ __pycache__/
 data/*.sqlite
 data/automation.log
 reports/
+# Generated standalone Stellar→Jira repo (./Tools/run export-stellar-repo)
+/stellar-jira/
 scripts/Cortex_XDR_Monthly_Report_*.docx
 scripts/chart_*_cortex.png

@@ -51,17 +51,29 @@ class Settings(BaseSettings):
     )
     sync_lookback_minutes: int = Field(default=120, ge=1, le=10080)
     sync_page_size: int = Field(default=50, ge=1, le=500)
+    sync_max_pages: int = Field(
+        default=40,
+        ge=1,
+        le=500,
+        description="Max Cortex incident pages per poll cycle (page_size × max_pages cap per source)",
+    )
+    sync_enrich_concurrency: int = Field(
+        default=5,
+        ge=1,
+        le=50,
+        description="Max concurrent get_incident_extra_data calls per sync cycle",
+    )
     sync_summary_template: str = Field(
         default="[{severity}][{event_name}][{customer_code}]",
         description="Python format() keys: incident JSON + customer_code / 客戶代號 (from source); event_name needs extra_data enrich",
     )
     sync_case_id_prefix: str = Field(
         default="XSOC",
-        description="Fixed prefix for middleware 案件編號 (e.g. XSOC-JJ-2026-05-21-0001)",
+        description="Fixed prefix for middleware 案件編號 (e.g. XSOC-JJ-260623-001)",
     )
     sync_case_id_timezone: str = Field(
         default="Asia/Taipei",
-        description="IANA timezone for case ID date segment (yyyy-mm-dd)",
+        description="IANA timezone for case ID date segment (yymmdd)",
     )
     sync_case_id_jira_field: str = Field(
         default="customfield_10060",
@@ -275,6 +287,12 @@ class StellarSettings(BaseSettings):
         description="Optional tenant_id query filter for GET /cases",
     )
     stellar_timeout_seconds: float = 60.0
+    stellar_http_max_retries: int = Field(
+        default=1,
+        ge=0,
+        le=5,
+        description="Retry idempotent Stellar GET requests on timeout/5xx (0=off)",
+    )
     stellar_tls_verify: bool = Field(
         default=True,
         description="Set false only if POC TLS chain fails (lab); prefer fixing CA trust",
@@ -331,12 +349,22 @@ class StellarSettings(BaseSettings):
         default=None,
         description="Fallback 客戶代號 when case has no tenant_name",
     )
+    stellar_tenants_path: str = Field(
+        default="config/stellar_tenants.json",
+        description="Multi-tenant report config (copy from config/stellar_tenants.example.json)",
+    )
     stellar_poll_source_id: str = Field(
         default="stellar",
         description="Logical source_id in stellar_sync_state.sqlite (incident_jira table)",
     )
     stellar_sync_lookback_minutes: int = Field(default=120, ge=1, le=10080)
     stellar_sync_page_size: int = Field(default=50, ge=1, le=500)
+    stellar_sync_max_pages: int = Field(
+        default=40,
+        ge=1,
+        le=500,
+        description="Max Stellar case pages per poll cycle",
+    )
     stellar_automation_interval_seconds: int | None = Field(
         default=30,
         ge=1,
@@ -383,6 +411,21 @@ class StellarSettings(BaseSettings):
         description="If set, POST /v1/webhooks/jira-stellar requires X-Stellar-Webhook-Token "
         "(falls back to SYNC_API_TOKEN when unset)",
     )
+    sync_api_token: str | None = Field(
+        default=None,
+        description="Optional HTTP API token (X-Sync-Token / X-Stellar-Webhook-Token fallback); "
+        "used by Stellar-only deployments without Cortex Settings",
+    )
+
+    @field_validator("sync_api_token", mode="before")
+    @classmethod
+    def _strip_stellar_sync_token(cls, v: object) -> object:
+        if v is None or not isinstance(v, str):
+            return v
+        s = v.strip()
+        if len(s) >= 2 and s[0] == s[-1] and s[0] in "\"'":
+            s = s[1:-1].strip()
+        return s or None
 
     @field_validator("stellar_webhook_token", mode="before")
     @classmethod
@@ -417,6 +460,7 @@ class StellarSettings(BaseSettings):
         "stellar_case_id_prefix",
         "stellar_case_id_jira_field",
         "stellar_default_customer_code",
+        "stellar_tenants_path",
         mode="before",
     )
     @classmethod
@@ -432,3 +476,88 @@ class StellarSettings(BaseSettings):
 @lru_cache
 def get_stellar_settings() -> StellarSettings:
     return StellarSettings()
+
+
+class NotifySettings(BaseSettings):
+    """SMTP email notifications to SOC when new Jira tickets are created."""
+
+    model_config = SettingsConfigDict(
+        env_file=str(_REPO_ROOT / ".env"),
+        env_file_encoding="utf-8",
+        env_file_optional=True,
+        extra="ignore",
+    )
+
+    soc_notify_enabled: bool = Field(
+        default=False,
+        description="When true, send email to SOC after each successful Jira ticket create (not dry-run)",
+    )
+    smtp_host: str | None = Field(default=None, description="SMTP server hostname")
+    smtp_port: int = Field(default=587, ge=1, le=65535)
+    smtp_user: str | None = Field(default=None, description="SMTP AUTH username (optional)")
+    smtp_password: str | None = Field(default=None, description="SMTP AUTH password (optional)")
+    smtp_use_tls: bool = Field(
+        default=True,
+        description="Use STARTTLS (typical for port 587)",
+    )
+    smtp_use_ssl: bool = Field(
+        default=False,
+        description="Use implicit SSL (typical for port 465); mutually exclusive with STARTTLS in practice",
+    )
+    smtp_timeout_seconds: float = Field(default=30.0, ge=1.0, le=300.0)
+    soc_notify_from: str | None = Field(
+        default=None,
+        description="From address for SOC notification emails",
+    )
+    soc_notify_to: str | None = Field(
+        default=None,
+        description="Comma/semicolon-separated SOC recipient emails",
+    )
+    soc_notify_cc: str | None = Field(
+        default=None,
+        description="Optional CC recipients (comma/semicolon-separated)",
+    )
+    soc_notify_subject_template: str = Field(
+        default="<JJNET XMDR告警> 風險等級：[{severity}] [{customer_code}] 資安事件 [{event_name}]",
+        description="Email subject; keys: severity, event_name (告警名稱), case_id, customer_code, …",
+    )
+    resend_api_key: str | None = Field(
+        default=None,
+        description="Resend API key (re_…); when set, sends via Resend HTTP API by default",
+    )
+
+    @property
+    def use_resend_api(self) -> bool:
+        return bool((self.resend_api_key or "").strip())
+
+    @property
+    def is_configured(self) -> bool:
+        if not (self.soc_notify_from or "").strip():
+            return False
+        if self.use_resend_api:
+            return True
+        return bool((self.smtp_host or "").strip())
+
+    @field_validator(
+        "smtp_host",
+        "smtp_user",
+        "smtp_password",
+        "resend_api_key",
+        "soc_notify_from",
+        "soc_notify_to",
+        "soc_notify_cc",
+        mode="before",
+    )
+    @classmethod
+    def _strip_notify(cls, v: object) -> object:
+        if v is None or not isinstance(v, str):
+            return v
+        s = v.strip()
+        if len(s) >= 2 and s[0] == s[-1] and s[0] in "\"'":
+            s = s[1:-1].strip()
+        return s or None
+
+
+@lru_cache
+def get_notify_settings() -> NotifySettings:
+    return NotifySettings()

@@ -26,6 +26,12 @@ Tools/run — Stellar Cyber → Jira AIxSOC
   stellar-poll          輪詢一輪並建 Jira
   stellar-automation    常駐輪詢
   stellar-writeback     Jira→Stellar 回寫
+  notify-test           發送一封 SOC 通知測試信（需 SOC_NOTIFY_*）
+  report-export         多租戶事件報表 CSV/JSON（--tenant --product --month 或日期區間）
+  report-monthly        多租戶月報 Word（--tenant --product --month 或日期區間）
+  stellar-darktrace-report   同 report-export（別名）
+  stellar-darktrace-monthly  同 report-monthly（別名）
+  stellar-cases-repro    Stellar Cases LIST 診斷（可寄原廠；讀 .env）
   compile-check         python -m compileall app scripts
   serve                   啟動 webhook API（./serve_api）
 EOF
@@ -70,6 +76,22 @@ case "$cmd" in
   stellar-writeback)
     _ensure_venv
     exec "$VENV_PY" "$ROOT/scripts/jira_stellar_writeback.py" "$@"
+    ;;
+  notify-test)
+    _ensure_venv
+    exec "$VENV_PY" "$ROOT/scripts/verify_soc_notify.py" "$@"
+    ;;
+  report-export|stellar-darktrace-report)
+    _ensure_venv
+    exec "$VENV_PY" "$ROOT/scripts/generate_stellar_darktrace_report.py" "$@"
+    ;;
+  report-monthly|stellar-darktrace-monthly)
+    _ensure_venv
+    exec "$VENV_PY" "$ROOT/scripts/generate_stellar_darktrace_monthly_report.py" "$@"
+    ;;
+  stellar-cases-repro)
+    _ensure_venv
+    exec "$VENV_PY" "$ROOT/scripts/stellar_cases_list_repro.py" "$@"
     ;;
   serve)
     exec "$ROOT/serve_api" "$@"

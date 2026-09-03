@@ -252,6 +252,14 @@ def _in_time_window(
     return True
 
 
+def _case_matches_tenant_name(case: dict[str, Any], tenant_name_filter: str | None) -> bool:
+    if not tenant_name_filter or not str(tenant_name_filter).strip():
+        return True
+    needle = str(tenant_name_filter).strip().lower()
+    tn = str(case.get("tenant_name") or "").strip().lower()
+    return tn == needle
+
+
 async def fetch_darktrace_events(
     client: StellarClient,
     *,
@@ -261,6 +269,7 @@ async def fetch_darktrace_events(
     page_size: int = 500,
     max_pages: int = 200,
     fetch_alerts_mode: str = "all_cases",
+    tenant_name_filter: str | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """
     Return normalized Darktrace alert rows and a summary dict.
@@ -280,6 +289,8 @@ async def fetch_darktrace_events(
     for case in cases:
         case_id = str(case.get("_id") or "")
         if not case_id:
+            continue
+        if not _case_matches_tenant_name(case, tenant_name_filter):
             continue
         case_name_lower = str(case.get("name") or "").lower()
         if fetch_alerts_mode == "name_or_alerts" and "darktrace" not in case_name_lower:
@@ -321,5 +332,6 @@ async def fetch_darktrace_events(
         "until_date": until_date.isoformat() if until_date else None,
         "timezone": timezone_name,
         "fetch_alerts_mode": fetch_alerts_mode,
+        "tenant_name_filter": tenant_name_filter,
     }
     return rows, summary

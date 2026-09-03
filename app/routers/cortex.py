@@ -1,30 +1,39 @@
-from pathlib import Path
+from collections.abc import AsyncIterator
 from datetime import date
+from pathlib import Path
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import BaseModel, Field
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from app.config import Settings, get_settings
-from app.routers.auth import require_api_token
 from app.cortex.client import CortexAPIError, CortexClient
-from app.cortex.sources import get_source_by_id, load_cortex_sources
 from app.cortex.incident_range import (
     fetch_incidents_creation_time_range,
     inclusive_creation_time_range_ms,
     incident_range_response,
     parse_iso_date,
 )
+from app.cortex.sources import get_source_by_id, load_cortex_sources
+from app.http.upstream_errors import upstream_error_detail
+from app.routers.auth import require_api_token
 
 router = APIRouter(prefix="/v1/cortex", tags=["cortex"])
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
-def resolve_cortex_client(
-    source_id: str | None = Query(default=None, description="Cortex tenant id from cortex_sources.json; default first"),
-    settings: Settings = Depends(get_settings),
-) -> CortexClient:
+def _fresh_settings() -> Settings:
+    get_settings.cache_clear()
+    return get_settings()
+
+
+async def resolve_cortex_client(
+    source_id: str | None = Query(
+        default=None, description="Cortex tenant id from cortex_sources.json; default first"
+    ),
+) -> AsyncIterator[CortexClient]:
+    settings = _fresh_settings()
     sources = load_cortex_sources(settings, _REPO_ROOT)
     if not sources:
         raise HTTPException(status_code=500, detail="No Cortex sources configured")
@@ -38,7 +47,11 @@ def resolve_cortex_client(
                 status_code=404,
                 detail=f"Unknown source_id={source_id!r}. Configured: {known or '(none)'}",
             )
-    return CortexClient(src, timeout_seconds=src.effective_timeout_seconds(settings))
+    client = CortexClient(src, timeout_seconds=src.effective_timeout_seconds(settings))
+    try:
+        yield client
+    finally:
+        await client.aclose()
 
 
 class IncidentDateRangeBody(BaseModel):
@@ -66,14 +79,7 @@ async def _incidents_by_date_range(body: IncidentDateRangeBody, client: CortexCl
             page_size=body.page_size,
         )
     except CortexAPIError as e:
-        raise HTTPException(
-            status_code=502,
-            detail={
-                "error": str(e),
-                "http_status": e.status_code,
-                "body": e.body,
-            },
-        ) from e
+        raise HTTPException(status_code=502, detail=upstream_error_detail(e)) from e
 
     return incident_range_response(
         timezone_name=body.timezone,
@@ -91,8 +97,7 @@ async def incidents_by_creation_date_range_post(
     client: CortexClient = Depends(resolve_cortex_client),
     x_sync_token: str | None = Header(default=None, alias="X-Sync-Token"),
 ) -> dict:
-    get_settings.cache_clear()
-    require_api_token(get_settings(), x_sync_token)
+    require_api_token(_fresh_settings(), x_sync_token)
     return await _incidents_by_date_range(body, client)
 
 
@@ -105,8 +110,7 @@ async def incidents_by_creation_date_range_get(
     client: CortexClient = Depends(resolve_cortex_client),
     x_sync_token: str | None = Header(default=None, alias="X-Sync-Token"),
 ) -> dict:
-    get_settings.cache_clear()
-    require_api_token(get_settings(), x_sync_token)
+    require_api_token(_fresh_settings(), x_sync_token)
     try:
         body = IncidentDateRangeBody(
             start_date=parse_iso_date(start_date),
